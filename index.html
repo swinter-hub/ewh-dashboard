@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Verbrauch Haus</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1f1e1d" media="(prefers-color-scheme: dark)">
+<!--
+  EINSTELLUNGEN – stehen direkt in den Berechnungen weiter unten (mit Strg+F suchen):
+  EINSPEISEVERGUETUNG   Vergütung für den Ertragszähler in €/kWh
+  GRUNDPREIS_ANTEIL     Wer welchen Anteil am Strom-Grundpreis trägt
+  HAUPT / UNTER / UNTER_SEIT   Strom-Untermessung (Mietwohnung im Hauszähler) und seit wann
+  WASSER_MIETER / WASSER_EIGEN Kaltwasser-Unterzähler des Mieters bzw. eigene
+  REST_SEIT             Ab wann „Nicht erfasst“ (Wasser) gerechnet wird
+  POSTEN                Zeilen der Kostenübersicht
+  STRUKTUR              Reihenfolge Hauptzähler / Unterzähler in der Ansicht
+  Zählernamen müssen genau so geschrieben sein wie in EWH+.
+-->
+<style>
+:root{
+  --color-fg:#1f1e1d;--color-fg-muted:#6b6a66;--color-bg:#faf9f5;--color-panel:#ffffff;--color-border-line:#e5e3dc;
+  --color-ok:#2f7d4f;--color-warn:#a96b00;--color-bad:#c0392b;
+  --c1:#2b6cb0;--c2:#c2410c;--c3:#7c3aed;
+  --cds-chart-muted:#d9d6cc;--cds-chart-grid:#ece9e1;--cds-chart-axis:#c9c6bc;--cds-chart-reference:#8a877f;
+  --cds-text-secondary:#6b6a66;--cds-surface-popover:#ffffff;--cds-border:#d9d6cc;--cds-shadow-popover:0 4px 16px rgba(0,0,0,.12);
+  --font-anthropic-sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--font-anthropic-serif:Georgia,"Times New Roman",serif;
+  --cds-font-size-caption:12px;--cds-font-size-body:14px;--cds-font-size-heading:18px;--cds-font-size-title:28px;--cds-font-weight-medium:600;
+  --cds-gap-xs:4px;--cds-gap-sm:8px;--cds-gap-md:12px;--cds-gap-lg:16px;--cds-gap-xl:24px;
+  --cds-pad-xs:4px;--cds-pad-sm:8px;--cds-pad-md:12px;--cds-pad-lg:16px;--cds-pad-xl:24px;--cds-radius:10px;
+}
+@media (prefers-color-scheme: dark){:root{
+  --color-fg:#eeece6;--color-fg-muted:#a6a39b;--color-bg:#1f1e1d;--color-panel:#2a2927;--color-border-line:#3d3b38;
+  --color-ok:#5cc48a;--color-warn:#e0a640;--color-bad:#ef6b5b;--c1:#6aa8f0;
+  --cds-chart-muted:#4a4844;--cds-chart-axis:#5a5853;--cds-text-secondary:#a6a39b;--cds-surface-popover:#33322f;--cds-border:#4a4844;
+}}
+html{background:var(--color-bg);color:var(--color-fg);font-family:var(--font-anthropic-sans);font-size:var(--cds-font-size-body)}
+body{margin:0}
+#dash-root{max-width:1200px;margin:0 auto;padding:var(--cds-pad-lg) var(--cds-pad-lg) 48px}
+.dash-skeleton{opacity:.4}
+.app-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--cds-gap-md);margin-bottom:var(--cds-gap-lg)}
+.app-btn{display:inline-block;background:var(--c1);color:#fff;border-radius:999px;padding:8px 16px;font-weight:600;cursor:pointer}
+#app-stand{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+#app-stand.app-alt{color:var(--color-warn);font-weight:600}
+#app-stand.app-alt::after{content:" · Daten älter als 14 Tage – neu aus EWH+ exportieren"}
+.app-leer{background:var(--color-panel);border:1px dashed var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-lg);margin-bottom:var(--cds-gap-lg)}
+</style>
+<script src="d3.min.js"></script>
+<script src="dash-shim.js"></script>
+</head>
+<body>
+<div id="dash-root">
+<div class="app-bar">
+  <label class="app-btn">Haus.json laden<input type="file" id="app-datei" hidden></label>
+  <span id="app-stand"></span>
+</div>
+<div class="app-leer" id="app-leer"><b>Noch keine Daten.</b> Exportiere in EWH+ die Sicherung nach Google Drive und tippe auf „Haus.json laden“. In der Dateiauswahl von Android findest du Google Drive im Menü links. Die Daten bleiben nur auf diesem Gerät gespeichert.</div>
+<style>
+.ewh-wrap{display:flex;flex-direction:column;gap:var(--cds-gap-xl)}
+.ewh-title{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);margin:0}
+.ewh-lead{color:var(--color-fg-muted);margin:var(--cds-gap-xs) 0 0}
+.ewh-h2{font-size:var(--cds-font-size-heading);font-weight:var(--cds-font-weight-medium);margin:0 0 var(--cds-gap-sm)}
+.ewh-grid{display:flex;flex-direction:column;gap:var(--cds-gap-lg);min-height:200px}
+.ewh-reihe{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:var(--cds-gap-md)}
+.ewh-haupt{border-width:2px}
+.ewh-unter{margin-left:var(--cds-gap-lg);padding-left:var(--cds-pad-md);border-left:2px solid var(--color-border-line);display:flex;flex-direction:column;gap:var(--cds-gap-sm)}
+.ewh-gruppenlabel{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);font-weight:var(--cds-font-weight-medium)}
+.ewh-card{position:relative;background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-lg);display:flex;flex-direction:column;gap:var(--cds-gap-xs);min-width:0}
+.ewh-name{font-weight:var(--cds-font-weight-medium)}
+.ewh-cap{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.ewh-big{font-family:var(--font-anthropic-serif);font-weight:400;font-size:var(--cds-font-size-title);font-variant-numeric:tabular-nums;line-height:1.1}
+.ewh-unit{font-size:var(--cds-font-size-body);color:var(--color-fg-muted);margin-left:4px}
+.ewh-badge{font-size:var(--cds-font-size-caption);font-weight:var(--cds-font-weight-medium);font-variant-numeric:tabular-nums}
+.ewh-good{color:var(--color-ok)}.ewh-bad{color:var(--color-bad)}.ewh-neutral{color:var(--color-fg-muted)}
+.ewh-meta{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);font-variant-numeric:tabular-nums}
+.ewh-prog{font-size:var(--cds-font-size-body);font-variant-numeric:tabular-nums;margin-top:var(--cds-gap-xs)}
+.ewh-tabs{display:flex;gap:var(--cds-gap-xs);border-bottom:1px solid var(--color-border-line)}
+.ewh-tab{appearance:none;background:none;border:0;border-bottom:2px solid transparent;padding:var(--cds-pad-sm) var(--cds-pad-md);color:var(--color-fg-muted);font:inherit;cursor:pointer;margin-bottom:-1px}
+.ewh-tab-on{color:var(--color-fg);border-bottom-color:var(--color-fg);font-weight:var(--cds-font-weight-medium)}
+.ewh-panel{display:flex;flex-direction:column;gap:var(--cds-gap-xl)}
+.ewh-panel[hidden]{display:none}
+.ewh-saldo{max-width:420px}
+.ewh-tablewrap{overflow-x:auto}
+.ewh-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.ewh-table th,.ewh-table td{text-align:left;padding:var(--cds-pad-xs) var(--cds-pad-sm);border-bottom:1px solid var(--color-border-line)}
+.ewh-table th{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);font-weight:var(--cds-font-weight-medium)}
+.ewh-table .ewh-num{text-align:right}
+.ewh-table tr.ewh-gruppe td{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);font-weight:var(--cds-font-weight-medium);padding-top:var(--cds-pad-md)}
+.ewh-table tr.ewh-summe td{font-weight:var(--cds-font-weight-medium)}
+.ewh-table tr.ewh-saldozeile td{font-weight:var(--cds-font-weight-medium);border-top:2px solid var(--color-fg)}
+.ewh-stale{color:var(--color-warn);font-weight:var(--cds-font-weight-medium)}
+.ewh-chart{width:100%;height:96px;margin-top:var(--cds-gap-sm)}
+.ewh-chart svg{display:block;width:100%;height:96px;overflow:visible}
+.ewh-chart text{fill:var(--cds-text-secondary);font-size:var(--cds-font-size-caption)}
+.ewh-tip{position:absolute;pointer-events:none;background:var(--cds-surface-popover);border:1px solid var(--cds-border);box-shadow:var(--cds-shadow-popover);border-radius:var(--cds-radius);padding:var(--cds-pad-xs) var(--cds-pad-sm);font-size:var(--cds-font-size-caption);white-space:nowrap;z-index:2}
+.ewh-legend{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);display:flex;flex-wrap:wrap;gap:var(--cds-gap-md);align-items:center;margin:0 0 var(--cds-gap-sm)}
+.ewh-sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.ewh-empty{color:var(--color-fg-muted);font-size:var(--cds-font-size-caption)}
+.ewh-notes{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.ewh-notes li{margin-bottom:var(--cds-gap-xs)}
+</style>
+
+<div class="ewh-wrap">
+  <header id="kopf">
+    <h1 class="ewh-title">Verbrauch Haus</h1>
+    <p class="ewh-lead" data-draw="fazit" data-source="ueberblick">—</p>
+  </header>
+
+  <nav class="ewh-tabs" role="tablist" aria-label="Ansicht">
+    <button type="button" class="ewh-tab ewh-tab-on" role="tab" aria-selected="true" data-tab="zaehler">Zähler</button>
+    <button type="button" class="ewh-tab" role="tab" aria-selected="false" data-tab="kosten">Kostenübersicht</button>
+  </nav>
+
+  <div class="ewh-panel" id="tab-zaehler">
+  <p class="ewh-legend" id="legende">
+    <span><span class="ewh-sw ewh-sw-jetzt"></span>Monatsverbrauch</span>
+    <span><span class="ewh-sw ewh-sw-vj"></span>Vorjahresmonat</span>
+    <span>Prozent: Ø pro Tag der letzten 30 Tage gegenüber demselben Zeitraum im Vorjahr</span>
+  </p>
+
+  <section id="strom">
+    <h2 class="ewh-h2">Strom</h2>
+    <div class="ewh-grid dash-skeleton" data-draw="karten" data-kat="Strom" data-source="zaehler monate"></div>
+  </section>
+
+  <section id="wasser">
+    <h2 class="ewh-h2">Wasser</h2>
+    <div class="ewh-grid dash-skeleton" data-draw="karten" data-kat="Wasser" data-source="zaehler monate"></div>
+  </section>
+
+  </div>
+
+  <div class="ewh-panel" id="tab-kosten" hidden>
+    <div class="ewh-card ewh-saldo" id="saldo" data-embeddable>
+      <div class="ewh-cap">Eigene Kosten für Strom und Wasser pro Jahr, Basis letzte 12 Monate</div>
+      <div class="ewh-big"><span data-draw="saldo-jahr" data-source="bilanz" data-field="proJahr" data-where="posten=Eigene Kosten (Saldo)">—</span><span class="ewh-unit">€ / Jahr</span></div>
+      <div class="ewh-meta">≈ <span data-draw="saldo-monat" data-source="bilanz" data-field="proMonat" data-where="posten=Eigene Kosten (Saldo)">—</span> € pro Monat · Ausgaben minus Erstattungen des Mieters und Einspeisevergütung</div>
+    </div>
+    <div class="ewh-tablewrap" id="bilanz-tabelle" data-embeddable>
+      <table class="ewh-table" data-source="bilanz" data-row-key="posten">
+        <thead><tr><th data-field="posten">Posten</th><th data-field="zaehler">Zähler</th><th data-field="proJahr" class="ewh-num">€ / Jahr</th><th data-field="proMonat" class="ewh-num">€ / Monat</th><th>Hinweis</th></tr></thead>
+        <tbody data-draw="bilanz"></tbody>
+      </table>
+    </div>
+    <p class="ewh-notes">Unterzähler (Mietwohnung, Mieter KW, Waschmaschine) stecken schon in Hauszähler bzw. Hauptanschluss; sie stehen hier deshalb als Einnahme, nicht als zusätzliche Ausgabe. Warmwasser hat keine eigenen Kosten: Das Wasser läuft über den Hauptanschluss, die Erwärmung über den Strom. Grundpreis ist enthalten. Jahreswerte = Verbrauch der letzten 12 Monate bis zur letzten Ablesung × aktueller Preis. „grob“ heißt: Zähler läuft noch kein Jahr, der vorhandene Zeitraum wird aufs Jahr hochgerechnet.</p>
+  </div>
+
+  <details class="ewh-notes" id="hinweise">
+    <summary>So wird gerechnet</summary>
+    <ul>
+      <li>Zwischen zwei Ablesungen wird linear verteilt. So lassen sich unregelmäßige Ablesungen mit dem Vorjahr vergleichen.</li>
+      <li>Ø pro Tag: Verbrauch der letzten 30 Tage bis zur letzten Ablesung des Zählers, verglichen mit denselben 30 Tagen ein Jahr früher.</li>
+      <li>Jahr bisher: 1. Januar bis zur letzten Ablesung, verglichen mit demselben Zeitraum im Vorjahr.</li>
+      <li>Wasserwerte stehen in EWH+ in Litern; der Zählerstand wird in m³ gezeigt, der Tagesverbrauch in Litern.</li>
+      <li>Ist in EWH+ ein Nachfolgezähler hinterlegt (Zählerwechsel), wird er an den alten Zähler angehängt. Veraltete Zähler ohne Nachfolger werden nicht gezeigt.</li>
+      <li>Bei Ertragszählern (z. B. Einspeisung 2.8.0) ist mehr grün statt rot; sie werden mit 6,66 ct/kWh Einspeisevergütung als Erlös gerechnet.</li>
+      <li>Jahreswert („pro Jahr“): Verbrauch der letzten 12 Monate bis zur letzten Ablesung, mit dem aktuellen Preis bewertet – das Fenster wandert mit jeder Ablesung mit. Läuft ein Zähler noch kein Jahr, wird der vorhandene Zeitraum aufs Jahr hochgerechnet (markiert als „grob“); das verzerrt saisonal, z. B. Wärmepumpe nur mit Herbst/Winter zu hoch, Einspeisung zu niedrig.</li>
+      <li>Mietwohnung ist seit 16.07.2026 Unterzähler von Winter Verbrauch 1.8.0. „Haus eigen“ = Winter Verbrauch minus Mietwohnung (davor der alte Hauszähler allein); „Mietwohnung“ zeigt, was der Mieter erstattet; der Hauszähler misst beides zusammen (er ist die Rechnung des Stromanbieters), Haus eigen und Mietwohnung sind nur seine Aufteilung. Der Hauszähler wird erst ab Juli 2027 wieder mit dem Vorjahr verglichen.</li>
+      <li>Grundpreis: Jahresbetrag des Stromvertrags (Grundpreis ÷ Abrechnungszeitraum in Monaten × 12). Der Hauszähler zahlt ihn ganz, der Mieter erstattet die Hälfte; „Haus eigen“ trägt die andere Hälfte. Er steckt nur im Jahreswert, nicht in €/Tag.</li>
+      <li>Zwischenzähler (in EWH+ als Typ „Stromzähler“ angelegt, z. B. WP Zähler) werden ausgeblendet, damit nichts doppelt erscheint.</li>
+      <li>Kosten = Verbrauch × Arbeitspreis brutto des passenden EWH+-Vertrags (Strom, Kaltwasser inkl. Abwasser, Warmwasser), in €/Tag und Jahr bisher ohne Grundpreis. Gilt kein Vertrag mehr, wird der zuletzt gültige genommen. Auch das Vorjahr wird mit diesem Preis gerechnet, damit sich nur der Verbrauch unterscheidet.</li>
+      <li>„Nicht erfasst“ = Hauptanschluss minus Summe aller Wasser-Unterzähler, gerechnet ab der ersten Ablesung nach dem 02.09.2026 (Neuanordnung der Leitungen mit der Wärmepumpe). Der Hauptzähler wird in ganzen m³ abgelesen, einzelne Zeiträume schwanken daher um ±1 m³.</li>
+      <li>Warmwasserzähler zeigen nur den Verbrauch, keine Kosten: das Wasser ist im Hauptanschluss enthalten, die Erwärmung im Strom.</li>
+      <li>Mieter KW und Mieter Waschmaschine sind Unterzähler des Hauptanschlusses; ihre Kosten erstattet der Mieter. Gartenwasser ist ebenfalls Unterzähler, aber eigener Verbrauch.</li>
+      <li>Die Wärmepumpe wird mit dem normalen Stromtarif gerechnet, weil in EWH+ kein eigener Wärmepumpentarif hinterlegt ist.</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+dash.loader('ablesungen', {
+  description: 'Sucht in der Antwort von Google Drive die EWH+-Datei (auch base64-codiert) und macht aus jeder Ablesung eine Zeile.',
+  fn: ({answer, items}) => {
+    const tryParse = (s) => {
+      const t = s.trim();
+      if (t.startsWith('{')) { try { return JSON.parse(t); } catch (e) { return null; } }
+      if (t.length > 100 && /^[A-Za-z0-9+/=\s]+$/.test(t)) {
+        try {
+          const bin = atob(t.replace(/\s/g, ''));
+          const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+          return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        } catch (e) { return null; }
+      }
+      return null;
+    };
+    const find = (v, depth) => {
+      if (v == null || depth > 8) return null;
+      if (typeof v === 'string') { const p = tryParse(v); return p ? find(p, depth + 1) : null; }
+      if (Array.isArray(v)) { for (const x of v) { const r = find(x, depth + 1); if (r) return r; } return null; }
+      if (typeof v === 'object') {
+        if (Array.isArray(v.counters)) return v;
+        for (const k of Object.keys(v)) { const r = find(v[k], depth + 1); if (r) return r; }
+      }
+      return null;
+    };
+    const haus = find(items, 0) || find(answer, 0);
+    if (!haus) throw new Error('In der Antwort von Google Drive steht keine EWH+-Datei mit Zählern.');
+    const rows = [];
+    for (const c of haus.counters) {
+      for (const e of ((c.entries && c.entries.entries) || [])) {
+        rows.push({
+          zaehlerId: String(c.uuid), zaehler: String(c.counterName || ''), typ: String(c.counterType || ''),
+          einheit: String(c.counterUnit || ''), veraltet: c.outdated === true,
+          nachfolger: String(c.uuidOfSubsequentlyUsedCounter || ''),
+          datum: String(e.date).slice(0, 19), wert: Number(e.value)
+        });
+      }
+    }
+    return {
+      columns: ['zaehlerId', 'zaehler', 'typ', 'einheit', 'veraltet', 'nachfolger', 'datum', 'wert'],
+      rows,
+      meta: [{label: 'Datei zuletzt geändert in EWH+', value: String(haus.lastUpdated || '')}]
+    };
+  }
+});
+
+dash.loader('tarife', {
+  description: 'Sucht in der Antwort von Google Drive die EWH+-Datei und macht aus jedem hinterlegten Vertrag eine Zeile.',
+  fn: ({answer, items}) => {
+    const tryParse = (s) => {
+      const t = s.trim();
+      if (t.startsWith('{')) { try { return JSON.parse(t); } catch (e) { return null; } }
+      if (t.length > 100 && /^[A-Za-z0-9+/=\s]+$/.test(t)) {
+        try {
+          const bin = atob(t.replace(/\s/g, ''));
+          const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+          return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        } catch (e) { return null; }
+      }
+      return null;
+    };
+    const find = (v, depth) => {
+      if (v == null || depth > 8) return null;
+      if (typeof v === 'string') { const p = tryParse(v); return p ? find(p, depth + 1) : null; }
+      if (Array.isArray(v)) { for (const x of v) { const r = find(x, depth + 1); if (r) return r; } return null; }
+      if (typeof v === 'object') {
+        if (Array.isArray(v.counters)) return v;
+        for (const k of Object.keys(v)) { const r = find(v[k], depth + 1); if (r) return r; }
+      }
+      return null;
+    };
+    const haus = find(items, 0) || find(answer, 0);
+    if (!haus) throw new Error('In der Antwort von Google Drive steht keine EWH+-Datei mit Verträgen.');
+    const rows = (haus.contracts || []).map((k) => ({
+      vertragId: String(k.uuid), name: String(k.name || ''), typ: String(k.contractType || ''),
+      beginn: k.contractStartTime ? String(k.contractStartTime).slice(0, 19) : '',
+      ende: k.contractEndTime ? String(k.contractEndTime).slice(0, 19) : '',
+      arbeitspreisCent: Number(k.pricePerUnitInCentsRaw) || 0, arbeitspreisBrutto: k.pricePerUnitIsGross !== false,
+      abwasserCent: Number(k.pricePerUnitInCentsWasteWater) || 0, abwasserBrutto: k.wasteWaterPriceIsGross !== false,
+      abwasserSteuer: Number(k.wasteWaterTaxRate) || 0, steuer: Number(k.taxRate) || 0,
+      grundpreis: Number(k.basePrice) || 0, grundpreisMonate: Number(k.basePricePeriod) || 12, grundpreisBrutto: k.basePriceIsGross !== false
+    }));
+    return {columns: ['vertragId', 'name', 'typ', 'beginn', 'ende', 'arbeitspreisCent', 'arbeitspreisBrutto', 'abwasserCent', 'abwasserBrutto', 'abwasserSteuer', 'steuer', 'grundpreis', 'grundpreisMonate', 'grundpreisBrutto'], rows};
+  }
+});
+
+dash.calc('reihen', {
+  title: 'Zählerreihen',
+  description: 'Je Zähler eine fortlaufende Reihe; Nachfolgezähler werden angehängt, veraltete Zähler ohne Nachfolger und Zwischenzähler (Typ Stromzähler/AMMETER) weggelassen. Dazu „Haus eigen“ = Winter Verbrauch 1.8.0 minus Mietwohnung (Unterzähler seit 16.07.2026; davor der alte Hauszähler allein).',
+  inputs: ['ablesungen'],
+  fn: (ablesungen) => {
+    const byId = new Map();
+    for (const r of ablesungen) {
+      if (!byId.has(r.zaehlerId)) byId.set(r.zaehlerId, {id: r.zaehlerId, name: r.zaehler, typ: r.typ, einheit: r.einheit, veraltet: r.veraltet === true || r.veraltet === 'true', nachfolger: r.nachfolger, werte: []});
+      const t = Date.parse(r.datum);
+      if (!isNaN(t) && isFinite(Number(r.wert))) byId.get(r.zaehlerId).werte.push([t, Number(r.wert)]);
+    }
+    for (const z of byId.values()) z.werte.sort((a, b) => a[0] - b[0]);
+    const istNachfolger = new Set([...byId.values()].filter((z) => z.nachfolger && byId.has(z.nachfolger)).map((z) => z.nachfolger));
+    const kat = (typ) => typ.startsWith('WATER') ? 'Wasser' : 'Strom';
+    const out = [];
+    for (const z of byId.values()) {
+      if (istNachfolger.has(z.id)) continue;
+      const kette = [z];
+      let cur = z;
+      while (cur.nachfolger && byId.has(cur.nachfolger) && kette.length < 10) { cur = byId.get(cur.nachfolger); kette.push(cur); }
+      const aktiv = kette[kette.length - 1];
+      if (aktiv.veraltet || !aktiv.werte.length || aktiv.typ === 'AMMETER') continue;
+      const punkte = [];
+      for (const k of kette) {
+        if (!k.werte.length) continue;
+        const versatz = punkte.length ? punkte[punkte.length - 1][1] - k.werte[0][1] : 0;
+        for (const [t, v] of k.werte) punkte.push([t, v + versatz]);
+      }
+      const wasser = z.typ.startsWith('WATER');
+      const letzte = aktiv.werte[aktiv.werte.length - 1];
+      out.push({
+        id: aktiv.id, name: aktiv.name, typ: aktiv.typ, kategorie: kat(aktiv.typ),
+        ertrag: /ertrag|2\.8\.0|einspeis/i.test(aktiv.name),
+        tagesEinheit: wasser ? 'l' : 'kWh', mengenEinheit: wasser ? 'm³' : 'kWh',
+        mengenFaktor: wasser ? 0.001 : 1,
+        stand: Math.round(letzte[1] * (wasser ? 0.001 : 1) * 100) / 100,
+        letzteAblesung: new Date(letzte[0]).toISOString(),
+        punkte
+      });
+    }
+    // Untermessung: Mietwohnung ist (seit UNTER_SEIT) Unterzähler des Hauszählers
+    const HAUPT = 'Winter Verbrauch 1.8.0', UNTER = 'Mietwohnung';
+    const UNTER_SEIT = Date.parse('2026-07-16T00:00:00');
+    const h = out.find((o) => o.name === HAUPT), u = out.find((o) => o.name === UNTER);
+    if (h && u) {
+      const ip = (p, t) => {
+        if (!p.length || t < p[0][0] || t > p[p.length - 1][0]) return null;
+        for (let i = 1; i < p.length; i++) {
+          if (t <= p[i][0]) { const [t0, v0] = p[i - 1]; const [t1, v1] = p[i]; return t1 === t0 ? v1 : v0 + (v1 - v0) * (t - t0) / (t1 - t0); }
+        }
+        return p[p.length - 1][1];
+      };
+      const uSeit = ip(u.punkte, UNTER_SEIT);
+      const zeiten = [...new Set([...h.punkte.map((q) => q[0]), ...u.punkte.map((q) => q[0]).filter((t) => t >= UNTER_SEIT)])].sort((a, b) => a - b);
+      const punkte = [];
+      for (const t of zeiten) {
+        const hv = ip(h.punkte, t);
+        if (hv == null) continue;
+        if (t < UNTER_SEIT) { punkte.push([t, hv]); continue; }
+        const uv = ip(u.punkte, t);
+        if (uv == null || uSeit == null) continue;
+        punkte.push([t, hv - (uv - uSeit)]);
+      }
+      if (punkte.length > 1) {
+        out.push(Object.assign({}, h, {
+          id: 'haus-eigen', name: 'Haus eigen', rolle: 'eigen', untertitel: 'Winter Verbrauch 1.8.0 − Mietwohnung',
+          stand: null, letzteAblesung: new Date(punkte[punkte.length - 1][0]).toISOString(), punkte
+        }));
+        h.rolle = 'gesamt'; h.untertitel = 'Hauszähler – Mietwohnung ist darin enthalten'; h.vergleichAb = UNTER_SEIT;
+        h.summeAus = ['haus-eigen', u.id];
+        u.rolle = 'unter'; u.untertitel = 'Unterzähler · Kosten erstattet der Mieter';
+      }
+    }
+    // Kaltwasser: Unterzähler des Hauptanschlusses
+    const WASSER_MIETER = ['Mieter KW', 'Mieter Waschmaschine'];
+    const WASSER_EIGEN = ['Gartenwasser'];
+    for (const o of out) {
+      if (o.name === 'Wasserhauptanschluss') o.untertitel = 'Hauptzähler – alle Kalt- und Warmwasserzähler sind darin enthalten';
+      if (WASSER_MIETER.includes(o.name)) { o.rolle = 'unter'; o.untertitel = 'Unterzähler Hauptanschluss · Kosten erstattet der Mieter'; }
+      if (WASSER_EIGEN.includes(o.name)) o.untertitel = 'Unterzähler Hauptanschluss';
+      if (o.typ === 'WATER_WARM') o.untertitel = 'Warmwasser · Unterzähler Hauptanschluss · nur Verbrauch';
+    }
+    // Nicht erfasst = Hauptanschluss − alle Wasser-Unterzähler, ab Neuanordnung der Leitungen
+    const REST_SEIT = Date.parse('2026-09-02T00:00:00');
+    const wh = out.find((o) => o.name === 'Wasserhauptanschluss');
+    const wu = out.filter((o) => o !== wh && o.kategorie === 'Wasser');
+    if (wh && wu.length) {
+      const ipw = (p, t) => {
+        if (!p.length || t < p[0][0] || t > p[p.length - 1][0]) return null;
+        for (let i = 1; i < p.length; i++) {
+          if (t <= p[i][0]) { const [t0, v0] = p[i - 1]; const [t1, v1] = p[i]; return t1 === t0 ? v1 : v0 + (v1 - v0) * (t - t0) / (t1 - t0); }
+        }
+        return p[p.length - 1][1];
+      };
+      const zeiten = wh.punkte.map((q) => q[0]).filter((t) => t >= REST_SEIT);
+      const punkte = [];
+      let basis = null;
+      for (const t of zeiten) {
+        const werte = [ipw(wh.punkte, t), ...wu.map((o) => ipw(o.punkte, t))];
+        if (werte.some((v) => v == null)) continue;
+        const rest = werte[0] - werte.slice(1).reduce((a, v) => a + v, 0);
+        if (basis == null) basis = rest;
+        punkte.push([t, rest - basis]);
+      }
+      if (punkte.length > 1) {
+        out.push(Object.assign({}, wh, {
+          id: 'wasser-nicht-erfasst', name: 'Nicht erfasst', untertitel: 'Hauptanschluss − alle Unterzähler, ab ' + new Date(punkte[0][0]).toLocaleDateString('de-DE'),
+          stand: null, letzteAblesung: new Date(punkte[punkte.length - 1][0]).toISOString(), punkte, vergleichAb: punkte[0][0], rolle: null
+        }));
+      }
+    }
+    return out;
+  }
+});
+
+dash.calc('zaehler', {
+  title: 'Kennzahlen je Zähler',
+  description: 'Ø pro Tag der letzten 30 Tage, Jahr bisher und jeweils derselbe Zeitraum im Vorjahr; Kosten mit dem Arbeitspreis des aktuellen (oder zuletzt gültigen) Vertrags; Jahreswert aus den letzten 12 Monaten (kürzere Laufzeit hochgerechnet) inkl. anteiligem Grundpreis; Ertrag mit Einspeisevergütung.',
+  inputs: ['reihen', 'tarife'],
+  fn: (reihen, tarife) => {
+    const EINSPEISEVERGUETUNG = 0.0666; // €/kWh, vom Nutzer vorgegeben
+    const GRUNDPREIS_ANTEIL = {gesamt: 1, eigen: 0.5, unter: 0.5}; // Hauszähler zahlt den Grundpreis, Mieter erstattet die Hälfte
+    const vertragsTyp = (typ) => typ === 'WATER_WARM' ? 'WATER_WARM' : typ.startsWith('WATER') ? 'WATER_COLD' : 'ELECTRICITY';
+    const tarifFuer = (typ) => {
+      if (typ === 'WATER_WARM') return null; // Warmwasser: Erwärmung nicht herausrechenbar, daher keine Kosten
+      const jetzt = Date.now();
+      const passend = (tarife || []).filter((k) => k.typ === vertragsTyp(typ) && Number(k.arbeitspreisCent) > 0);
+      const gilt = (k) => (!k.beginn || Date.parse(k.beginn) <= jetzt) && (!k.ende || Date.parse(k.ende) >= jetzt);
+      const aktuell = passend.find(gilt);
+      if (aktuell) return {k: aktuell, abgelaufen: false};
+      const zuletzt = passend.slice().sort((a, b) => (Date.parse(b.ende) || 0) - (Date.parse(a.ende) || 0))[0];
+      return zuletzt ? {k: zuletzt, abgelaufen: true} : null;
+    };
+    const euroProRohEinheit = (k) => {
+      const ap = Number(k.arbeitspreisCent) * (k.arbeitspreisBrutto === false || k.arbeitspreisBrutto === 'false' ? 1 + Number(k.steuer) : 1);
+      const aw = Number(k.abwasserCent) * (k.abwasserBrutto === false || k.abwasserBrutto === 'false' ? 1 + Number(k.abwasserSteuer) : 1);
+      return (ap + aw) / 100;
+    };
+    const T = 86400000;
+    const ip = (p, t) => {
+      if (!p.length || t < p[0][0] || t > p[p.length - 1][0]) return null;
+      for (let i = 1; i < p.length; i++) {
+        if (t <= p[i][0]) { const [t0, v0] = p[i - 1]; const [t1, v1] = p[i]; return t1 === t0 ? v1 : v0 + (v1 - v0) * (t - t0) / (t1 - t0); }
+      }
+      return p[p.length - 1][1];
+    };
+    const diff = (p, a, b) => { const x = ip(p, a); const y = ip(p, b); return x == null || y == null ? null : y - x; };
+    const vorJahr = (t) => { const d = new Date(t); d.setFullYear(d.getFullYear() - 1); return d.getTime(); };
+    const rund = (v, n) => v == null ? null : Math.round(v * 10 ** n) / 10 ** n;
+    const pct = (a, b) => a == null || b == null || b <= 0 ? null : rund((a / b - 1) * 100, 0);
+    const zeilen = (reihen || []).map((r) => {
+      const p = r.punkte;
+      const ende = p[p.length - 1][0];
+      const fenster = Math.min(30 * T, ende - p[0][0]);
+      const tage = fenster / T;
+      const nT = r.tagesEinheit === 'l' ? 0 : 1;
+      const jetzt = tage >= 1 ? diff(p, ende - fenster, ende) : null;
+      const ab = r.vergleichAb || 0;
+      const vj = tage >= 1 && vorJahr(ende - fenster) >= ab ? diff(p, vorJahr(ende - fenster), vorJahr(ende)) : null;
+      const proTag = jetzt == null ? null : rund(jetzt / tage, nT);
+      const proTagVorjahr = vj == null ? null : rund(vj / tage, nT);
+      const jan = new Date(new Date(ende).getFullYear(), 0, 1).getTime();
+      const start = Math.max(jan, p[0][0]);
+      const ytd = p[0][0] <= jan + 14 * T && ende > start ? diff(p, start, ende) * (ende - jan) / (ende - start) : null;
+      const ytdVj = ytd == null || vorJahr(jan) < ab ? null : diff(p, vorJahr(jan), vorJahr(ende));
+      const t = r.ertrag ? null : tarifFuer(r.typ);
+      const preis = r.ertrag ? EINSPEISEVERGUETUNG : t ? euroProRohEinheit(t.k) : null;
+      const eur = (v) => v == null || preis == null ? null : rund(v * preis, 2);
+      let grundAnteil = 0;
+      if (t && GRUNDPREIS_ANTEIL[r.rolle]) {
+        const k = t.k;
+        const jahr = Number(k.grundpreis) * 12 / (Number(k.grundpreisMonate) || 12) * (k.grundpreisBrutto === false || k.grundpreisBrutto === 'false' ? 1 + Number(k.steuer) : 1);
+        grundAnteil = jahr * GRUNDPREIS_ANTEIL[r.rolle];
+      }
+      // Jahreswert: Verbrauch der letzten 12 Monate bis zur letzten Ablesung; bei kürzerer Laufzeit hochgerechnet
+      const basisStart = Math.max(p[0][0], vorJahr(ende));
+      const basisTage = (ende - basisStart) / T;
+      let progMenge = null, grob = false;
+      if (basisTage >= 1) {
+        const v = diff(p, basisStart, ende);
+        if (v != null) { progMenge = v * ((ende - vorJahr(ende)) / T) / basisTage; grob = basisTage < 330; }
+      }
+      return {
+        rolle: r.rolle || null, untertitel: r.untertitel || null, summeAus: r.summeAus || null, vergleichAb: r.vergleichAb ? new Date(r.vergleichAb).toISOString() : null,
+        prognoseJahr: new Date(ende).getFullYear(), prognoseGrob: grob, basisMonate: rund(basisTage / 30.44, 0),
+        prognoseMenge: progMenge == null ? null : rund(progMenge * r.mengenFaktor, 0),
+        prognoseEuro: progMenge == null || preis == null ? null : rund(progMenge * preis + grundAnteil, 0),
+        grundpreisAnteil: grundAnteil ? rund(grundAnteil, 2) : null,
+        tarif: r.ertrag ? 'Einspeisevergütung' : t ? (t.k.name || 'EWH+-Vertrag') : null, tarifAbgelaufen: t ? t.abgelaufen : null,
+        preisProEinheit: preis == null ? null : rund(preis / r.mengenFaktor, 4),
+        kostenProTag: jetzt == null || tage < 1 ? null : eur(jetzt / tage),
+        kostenJahrBisher: ytd == null || preis == null ? null : rund(ytd * preis, 0),
+        kostenJahrBisherVorjahr: ytdVj == null || preis == null ? null : rund(ytdVj * preis, 0),
+        id: r.id, name: r.name, kategorie: r.kategorie, ertrag: r.ertrag,
+        tagesEinheit: r.tagesEinheit, mengenEinheit: r.mengenEinheit,
+        stand: r.stand, letzteAblesung: r.letzteAblesung, tage: rund(tage, 0),
+        proTag, proTagVorjahr, aenderungPct: pct(proTag, proTagVorjahr),
+        jahrBisher: ytd == null ? null : rund(ytd * r.mengenFaktor, 0),
+        jahrBisherVorjahr: ytdVj == null ? null : rund(ytdVj * r.mengenFaktor, 0)
+      };
+    });
+    for (const g of zeilen.filter((z) => z.summeAus)) {
+      const teile = g.summeAus.map((id) => zeilen.find((z) => z.id === id));
+      if (teile.every((z) => z && z.prognoseMenge != null)) {
+        g.prognoseMenge = teile.reduce((a, z) => a + z.prognoseMenge, 0);
+        g.prognoseEuro = teile.every((z) => z.prognoseEuro != null) ? teile.reduce((a, z) => a + z.prognoseEuro, 0) : null;
+        g.prognoseGrob = teile.some((z) => z.prognoseGrob);
+      }
+    }
+    return zeilen.map(({summeAus, ...z}) => z);
+  }
+});
+
+dash.calc('monate', {
+  title: 'Monatsverbrauch',
+  description: 'Verbrauch je Kalendermonat der letzten 12 Monate und derselbe Monat im Vorjahr; der laufende Monat nur bis zur letzten Ablesung.',
+  inputs: ['reihen'],
+  fn: (reihen) => {
+    const ip = (p, t) => {
+      if (!p.length || t < p[0][0] || t > p[p.length - 1][0]) return null;
+      for (let i = 1; i < p.length; i++) {
+        if (t <= p[i][0]) { const [t0, v0] = p[i - 1]; const [t1, v1] = p[i]; return t1 === t0 ? v1 : v0 + (v1 - v0) * (t - t0) / (t1 - t0); }
+      }
+      return p[p.length - 1][1];
+    };
+    const diff = (p, a, b) => { const x = ip(p, a); const y = ip(p, b); return x == null || y == null ? null : y - x; };
+    const vorJahr = (t) => { const d = new Date(t); d.setFullYear(d.getFullYear() - 1); return d.getTime(); };
+    const rund = (v) => v == null ? null : Math.round(v * 10) / 10;
+    const out = [];
+    for (const r of (reihen || [])) {
+      const p = r.punkte;
+      const ende = p[p.length - 1][0];
+      const e = new Date(ende);
+      for (let i = 11; i >= 0; i--) {
+        const a = new Date(e.getFullYear(), e.getMonth() - i, 1).getTime();
+        const voll = new Date(e.getFullYear(), e.getMonth() - i + 1, 1).getTime();
+        const b = Math.min(voll, ende);
+        const v = diff(p, a, b);
+        const vj = diff(p, vorJahr(a), vorJahr(b));
+        const d = new Date(a);
+        out.push({
+          id: r.id, monat: d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'),
+          verbrauch: v == null ? null : rund(v * r.mengenFaktor),
+          vorjahr: vj == null ? null : rund(vj * r.mengenFaktor),
+          laufend: b < voll, einheit: r.mengenEinheit
+        });
+      }
+    }
+    return out;
+  }
+});
+
+dash.calc('bilanz', {
+  title: 'Kostenübersicht',
+  description: 'Jahresausgaben und -einnahmen als Hauseigentümer und Vermieter, aus den Jahreswerten je Zähler (letzte 12 Monate); Unterzähler sind in ihren Hauptzählern enthalten und werden als Erstattung gegengerechnet.',
+  inputs: ['zaehler'],
+  fn: (zaehler) => {
+    const POSTEN = [
+      {posten: 'Strom Hauszähler', zaehler: 'Winter Verbrauch 1.8.0', art: 'Ausgabe'},
+      {posten: 'Strom Wärmepumpe', zaehler: 'Wärmepumpe', art: 'Ausgabe'},
+      {posten: 'Wasser Hauptanschluss', zaehler: 'Wasserhauptanschluss', art: 'Ausgabe'},
+      {posten: 'Stromerstattung Mietwohnung', zaehler: 'Mietwohnung', art: 'Einnahme'},
+      {posten: 'Kaltwasser Mieter', zaehler: 'Mieter KW', art: 'Einnahme'},
+      {posten: 'Waschmaschine Mieter', zaehler: 'Mieter Waschmaschine', art: 'Einnahme'},
+      {posten: 'Einspeisevergütung PV', zaehler: 'Winter Ertrag 2.8.0', art: 'Einnahme'}
+    ];
+    const rows = [];
+    const summe = {Ausgabe: 0, Einnahme: 0}, grob = {Ausgabe: false, Einnahme: false};
+    for (const p of POSTEN) {
+      const z = (zaehler || []).find((x) => x.name === p.zaehler);
+      if (!z || z.prognoseEuro == null) continue;
+      summe[p.art] += z.prognoseEuro;
+      grob[p.art] = grob[p.art] || !!z.prognoseGrob;
+      rows.push({posten: p.posten, art: p.art, zaehler: p.zaehler, jahr: z.prognoseJahr, proJahr: z.prognoseEuro, proMonat: Math.round(z.prognoseEuro / 12), grob: !!z.prognoseGrob});
+    }
+    const jahr = rows.length ? rows[0].jahr : null;
+    rows.push({posten: 'Summe Ausgaben', art: 'Summe', zaehler: '', jahr, proJahr: summe.Ausgabe, proMonat: Math.round(summe.Ausgabe / 12), grob: grob.Ausgabe});
+    rows.push({posten: 'Summe Einnahmen', art: 'Summe', zaehler: '', jahr, proJahr: summe.Einnahme, proMonat: Math.round(summe.Einnahme / 12), grob: grob.Einnahme});
+    const saldo = summe.Ausgabe - summe.Einnahme;
+    rows.push({posten: 'Eigene Kosten (Saldo)', art: 'Saldo', zaehler: '', jahr, proJahr: saldo, proMonat: Math.round(saldo / 12), grob: grob.Ausgabe || grob.Einnahme});
+    return rows;
+  }
+});
+
+dash.calc('ueberblick', {
+  title: 'Überblick',
+  description: 'Wie viele Verbrauchszähler über oder unter dem Vorjahr liegen (Abweichung mehr als 5 %) und wie viele länger als 21 Tage nicht abgelesen wurden.',
+  inputs: ['zaehler'],
+  fn: (zaehler) => {
+    const v = (zaehler || []).filter((z) => !z.ertrag);
+    const mit = v.filter((z) => z.aenderungPct != null);
+    return [{
+      zaehler: (zaehler || []).length,
+      mitVorjahr: mit.length,
+      hoeher: mit.filter((z) => z.aenderungPct > 5).length,
+      niedriger: mit.filter((z) => z.aenderungPct < -5).length,
+      veraltet: (zaehler || []).filter((z) => Date.now() - Date.parse(z.letzteAblesung) > 21 * 86400000).length
+    }];
+  }
+});
+</script>
+
+<script>
+(() => {
+  const farben = dash.colors || [];
+  document.querySelectorAll('.ewh-sw-jetzt').forEach((el) => { el.style.background = farben[0]; });
+  document.querySelectorAll('.ewh-sw-vj').forEach((el) => { el.style.background = 'var(--cds-chart-muted)'; });
+})();
+
+window.ewhFmt = (() => {
+  const de = d3.formatLocale({decimal: ',', thousands: '.', grouping: [3], currency: ['', ' €']});
+  return {
+    n0: de.format(',.0f'), n1: de.format(',.1f'), n2: de.format(',.2f'), n4: de.format(',.4f'), e2: de.format(',.2f'),
+    datum: (iso) => { const d = new Date(iso); return String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear(); }
+  };
+})();
+
+(() => {
+  let aktiv = 'zaehler';
+  const tabs = [...document.querySelectorAll('.ewh-tab')];
+  const show = (id) => {
+    aktiv = id;
+    tabs.forEach((b) => { const on = b.dataset.tab === id; b.setAttribute('aria-selected', on ? 'true' : 'false'); b.classList.toggle('ewh-tab-on', on); });
+    document.querySelectorAll('.ewh-panel').forEach((p) => { p.hidden = p.id !== 'tab-' + id; });
+  };
+  tabs.forEach((b) => b.addEventListener('click', () => { show(b.dataset.tab); dash.setLink('tab-' + b.dataset.tab); }));
+  if ((location.hash || '') === '#tab-kosten') show('kosten');
+  window.addEventListener('beforeprint', () => document.querySelectorAll('.ewh-panel').forEach((p) => { p.hidden = false; }));
+  window.addEventListener('afterprint', () => show(aktiv));
+})();
+
+const ewhSaldo = (feld) => (el) => {
+  const b = dash.data('bilanz');
+  if (b.status !== 'ok') { el.textContent = '—'; return; }
+  const r = b.data.find((x) => x.art === 'Saldo');
+  el.textContent = r ? window.ewhFmt.n0(r[feld]) : '—';
+};
+dash.draw('saldo-jahr', ewhSaldo('proJahr'));
+dash.draw('saldo-monat', ewhSaldo('proMonat'));
+
+dash.draw('bilanz', (tb) => {
+  const b = dash.data('bilanz');
+  const f = window.ewhFmt;
+  const zeile = (cls, zellen) => { const tr = document.createElement('tr'); if (cls) tr.className = cls; for (const [t, c, span] of zellen) { const td = document.createElement('td'); td.textContent = t; if (c) td.className = c; if (span) td.colSpan = span; tr.append(td); } return tr; };
+  if (b.status === 'error') { tb.replaceChildren(zeile('', [['Die Kostenübersicht konnte nicht geladen werden.', '', 5]])); return; }
+  if (b.status !== 'ok') { tb.replaceChildren(); return; }
+  const out = [];
+  for (const [art, titel] of [['Ausgabe', 'Ausgaben'], ['Einnahme', 'Einnahmen']]) {
+    out.push(zeile('ewh-gruppe', [[titel, '', 5]]));
+    for (const r of b.data.filter((x) => x.art === art)) out.push(zeile('', [[r.posten], [r.zaehler], [f.n0(r.proJahr), 'ewh-num'], [f.n0(r.proMonat), 'ewh-num'], [r.grob ? 'grob' : '']]));
+  }
+  out.push(zeile('ewh-gruppe', [['Summen', '', 5]]));
+  for (const r of b.data.filter((x) => x.art === 'Summe' || x.art === 'Saldo')) out.push(zeile(r.art === 'Saldo' ? 'ewh-saldozeile' : 'ewh-summe', [[r.posten], [''], [f.n0(r.proJahr), 'ewh-num'], [f.n0(r.proMonat), 'ewh-num'], [r.grob ? 'enthält grobe Werte' : '']]));
+  tb.replaceChildren(...out);
+});
+
+dash.draw('fazit', (el) => {
+  const u = dash.data('ueberblick');
+  if (u.status !== 'ok' || !u.data || !u.data.length) { el.textContent = u.status === 'error' ? 'Die Zählerdaten konnten nicht geladen werden.' : '—'; return; }
+  const r = u.data[0];
+  const span = (field, text) => { const s = document.createElement('span'); s.dataset.source = 'ueberblick'; s.dataset.field = field; s.dataset.row = '0'; s.textContent = text; return s; };
+  const parts = [];
+  if (r.mitVorjahr > 0) {
+    parts.push(span('hoeher', String(r.hoeher)), ' von ', span('mitVorjahr', String(r.mitVorjahr)),
+      ' Zählern mit Vorjahreswerten liegen in den letzten 30 Tagen deutlich über dem Vorjahr, ',
+      span('niedriger', String(r.niedriger)), ' deutlich darunter.');
+  } else {
+    parts.push('Noch kein Zähler hat Werte aus dem Vorjahr zum Vergleich.');
+  }
+  if (r.veraltet > 0) parts.push(' ', span('veraltet', String(r.veraltet)), r.veraltet === 1 ? ' Zähler wurde seit über 3 Wochen nicht abgelesen.' : ' Zähler wurden seit über 3 Wochen nicht abgelesen.');
+  el.replaceChildren(...parts);
+});
+
+dash.draw('karten', (el) => {
+  const z = dash.data('zaehler');
+  const m = dash.data('monate');
+  const f = window.ewhFmt;
+  if (z.status !== 'loading' && m.status !== 'loading') el.classList.remove('dash-skeleton');
+  if (z.status === 'error' || m.status === 'error') {
+    const p = document.createElement('p'); p.className = 'ewh-empty'; p.textContent = 'Konnte nicht geladen werden.'; el.replaceChildren(p); return;
+  }
+  if (z.status !== 'ok' || m.status !== 'ok') { el.replaceChildren(); return; }
+  const kat = el.dataset.kat;
+  const liste = z.data.filter((r) => r.kategorie === kat);
+  if (!liste.length) { const p = document.createElement('p'); p.className = 'ewh-empty'; p.textContent = 'Keine aktiven Zähler.'; el.replaceChildren(p); return; }
+
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const mark = (e, src, field, where) => { e.dataset.source = src; e.dataset.field = field; e.dataset.where = where; return e; };
+
+  const karten = liste.map((r) => {
+    const where = 'id=' + encodeURIComponent(r.id);
+    const card = mk('article', 'ewh-card');
+    card.id = 'zaehler-' + r.id;
+    card.dataset.embeddable = '';
+    const kopf = mk('div', 'ewh-name', r.name);
+    if (r.ertrag) kopf.append(mk('span', 'ewh-cap', ' · Ertrag'));
+    card.append(kopf);
+    if (r.untertitel) card.append(mk('div', 'ewh-cap', r.untertitel));
+    const fmtTag = r.tagesEinheit === 'l' ? f.n0 : f.n1;
+    const cap = mk('div', 'ewh-cap', 'Ø pro Tag, letzte ' + (r.tage >= 30 ? '30' : String(r.tage)) + ' Tage');
+    card.append(cap);
+    const big = mk('div', 'ewh-big');
+    big.append(mark(mk('span', '', r.proTag == null ? '—' : fmtTag(r.proTag)), 'zaehler', 'proTag', where), mk('span', 'ewh-unit', r.tagesEinheit + '/Tag'));
+    card.append(big);
+
+    const badge = mk('div', 'ewh-badge');
+    if (r.aenderungPct == null) {
+      badge.classList.add('ewh-neutral'); badge.textContent = r.vergleichAb ? 'kein Vorjahresvergleich (Messung so erst seit ' + f.datum(r.vergleichAb) + ')' : 'kein Vorjahreswert';
+    } else {
+      const hoch = r.aenderungPct > 5, tief = r.aenderungPct < -5;
+      const gut = r.ertrag ? hoch : tief, schlecht = r.ertrag ? tief : hoch;
+      badge.classList.add(gut ? 'ewh-good' : schlecht ? 'ewh-bad' : 'ewh-neutral');
+      const pfeil = r.aenderungPct > 0 ? '▲ +' : r.aenderungPct < 0 ? '▼ ' : '● ';
+      badge.append(pfeil, mark(mk('span', '', f.n0(r.aenderungPct)), 'zaehler', 'aenderungPct', where), ' % ggü. Vorjahr (', mark(mk('span', '', fmtTag(r.proTagVorjahr)), 'zaehler', 'proTagVorjahr', where), ' ' + r.tagesEinheit + '/Tag)');
+    }
+    card.append(badge);
+
+    if (r.prognoseEuro != null || r.prognoseMenge != null) {
+      const h = mk('div', 'ewh-prog');
+      h.append((r.ertrag ? 'Erlös' : r.rolle === 'unter' ? 'Erstattung' : r.rolle === 'gesamt' ? 'Rechnung Stromanbieter' : r.rolle === 'eigen' ? 'Eigene Kosten' : 'Kosten') + ' pro Jahr: ');
+      if (r.prognoseEuro != null) h.append('≈ ', mark(mk('b', '', f.n0(r.prognoseEuro)), 'zaehler', 'prognoseEuro', where), ' € · ');
+      h.append(mark(mk('span', '', f.n0(r.prognoseMenge)), 'zaehler', 'prognoseMenge', where), ' ' + r.mengenEinheit);
+      card.append(h);
+      const hz = mk('div', 'ewh-cap');
+      const teile = [];
+      if (r.rolle === 'gesamt') { hz.append('Mietwohnung ist hier schon enthalten – davon zahlt der Mieter seinen Anteil'); teile.push(1); }
+      else if (r.grundpreisAnteil != null) { hz.append('inkl. ', mark(mk('span', '', f.e2(r.grundpreisAnteil)), 'zaehler', 'grundpreisAnteil', where), ' € Grundpreis-Anteil'); teile.push(1); }
+      hz.append((teile.length ? ' · ' : '') + (r.prognoseGrob ? 'grob: nur ' + r.basisMonate + ' Monate Daten, aufs Jahr hochgerechnet' : 'Basis: letzte 12 Monate'));
+      if (hz.childNodes.length) card.append(hz);
+    }
+
+    if (r.kostenProTag != null) {
+      const k = mk('div', 'ewh-meta');
+      k.append(r.ertrag ? 'Erlös ≈ ' : r.rolle === 'unter' ? 'Erstattung ≈ ' : '≈ ', mark(mk('span', '', f.e2(r.kostenProTag)), 'zaehler', 'kostenProTag', where), ' €/Tag');
+      if (r.kostenJahrBisher != null) {
+        k.append(' · Jahr bisher ', mark(mk('span', '', f.n0(r.kostenJahrBisher)), 'zaehler', 'kostenJahrBisher', where), ' €');
+        if (r.kostenJahrBisherVorjahr != null) k.append(' (Vorjahr ', mark(mk('span', '', f.n0(r.kostenJahrBisherVorjahr)), 'zaehler', 'kostenJahrBisherVorjahr', where), ' €)');
+      }
+      card.append(k);
+      const tz = mk('div', 'ewh-meta', (r.ertrag ? '' : 'Tarif ') + r.tarif + ' · ');
+      tz.append(mark(mk('span', '', r.mengenEinheit === 'm³' ? f.n2(r.preisProEinheit) : f.n4(r.preisProEinheit)), 'zaehler', 'preisProEinheit', where), ' €/' + r.mengenEinheit);
+      if (r.tarifAbgelaufen) tz.append(mk('span', 'ewh-stale', ' · Vertrag in EWH+ abgelaufen'));
+      card.append(tz);
+    }
+
+    if (r.jahrBisher != null) {
+      const y = mk('div', 'ewh-meta');
+      y.append('Jahr bisher ', mark(mk('span', '', f.n0(r.jahrBisher)), 'zaehler', 'jahrBisher', where), ' ' + r.mengenEinheit);
+      if (r.jahrBisherVorjahr != null) y.append(' · Vorjahr ', mark(mk('span', '', f.n0(r.jahrBisherVorjahr)), 'zaehler', 'jahrBisherVorjahr', where), ' ' + r.mengenEinheit);
+      card.append(y);
+    }
+    const s = mk('div', 'ewh-meta');
+    const fmtStand = r.mengenEinheit === 'm³' ? f.n2 : f.n1;
+    if (r.stand != null) s.append('Stand ', mark(mk('span', '', fmtStand(r.stand)), 'zaehler', 'stand', where), ' ' + r.mengenEinheit + ' · ');
+    s.append('abgelesen ' + f.datum(r.letzteAblesung));
+    const alt = Math.floor((Date.now() - Date.parse(r.letzteAblesung)) / 86400000);
+    if (alt > 21) s.append(mk('span', 'ewh-stale', ' · vor ' + alt + ' Tagen'));
+    card.append(s);
+
+    const chart = mk('div', 'ewh-chart');
+    chart.dataset.source = 'monate';
+    card.append(chart);
+    return {card, chart, r};
+  });
+  // Reihenfolge: Hauptzähler oben, darunter seine Unterzähler; dann eigenständige Zähler
+  const STRUKTUR = {
+    Strom: [{haupt: 'Winter Verbrauch 1.8.0', unter: ['Haus eigen', 'Mietwohnung']}, {haupt: 'Wärmepumpe'}, {haupt: 'Winter Ertrag 2.8.0'}],
+    Wasser: [{haupt: 'Wasserhauptanschluss', unter: ['Nicht erfasst', 'Gartenwasser', 'Mieter KW', 'Mieter Waschmaschine', 'Winter WW', 'Mieter WW', 'Mieter WW?']}]
+  };
+  const nachName = new Map(karten.map((k) => [k.r.name, k]));
+  const benutzt = new Set();
+  const nimm = (n) => { const k = nachName.get(n); if (k && !benutzt.has(n)) { benutzt.add(n); return k.card; } return null; };
+  const reihe = (cards) => { const d = mk('div', 'ewh-reihe'); d.append(...cards); return d; };
+  const bloecke = [];
+  const einzeln = [];
+  for (const g of (STRUKTUR[kat] || [])) {
+    const h = nimm(g.haupt);
+    const u = (g.unter || []).map(nimm).filter(Boolean);
+    if (!u.length) { if (h) einzeln.push(h); continue; }
+    if (h) { h.classList.add('ewh-haupt'); bloecke.push(reihe([h])); }
+    const box = mk('div', 'ewh-unter');
+    box.append(mk('div', 'ewh-gruppenlabel', h ? 'Unterzähler von ' + g.haupt : 'Unterzähler'), reihe(u));
+    bloecke.push(box);
+  }
+  for (const k of karten) if (!benutzt.has(k.r.name)) { benutzt.add(k.r.name); einzeln.push(k.card); }
+  if (einzeln.length) {
+    if (bloecke.length) bloecke.push(mk('div', 'ewh-gruppenlabel', 'Eigenständige Zähler'));
+    bloecke.push(reihe(einzeln));
+  }
+  el.replaceChildren(...bloecke);
+
+  const monatsKurz = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  const monatsLang = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  for (const {card, chart, r} of karten) {
+    const rows = m.data.filter((x) => x.id === r.id);
+    const w = chart.clientWidth || 240, h = 96, unten = 16;
+    const x = d3.scaleBand().domain(rows.map((d) => d.monat)).range([0, w]).paddingInner(0.25);
+    const max = d3.max(rows, (d) => Math.max(d.verbrauch || 0, d.vorjahr || 0)) || 1;
+    const y = d3.scaleLinear().domain([0, max]).range([h - unten, 4]);
+    const svg = d3.select(chart).append('svg').attr('role', 'img')
+      .attr('aria-label', 'Monatsverbrauch ' + r.name + ' der letzten 12 Monate mit Vorjahresmonaten');
+    svg.append('line').attr('x1', 0).attr('x2', w).attr('y1', h - unten).attr('y2', h - unten).style('stroke', 'var(--cds-chart-axis)');
+    const g = svg.selectAll('g.m').data(rows).join('g').attr('class', 'm').attr('transform', (d) => 'translate(' + x(d.monat) + ',0)');
+    g.filter((d) => d.vorjahr != null).append('rect').attr('x', 0).attr('width', x.bandwidth())
+      .attr('y', (d) => y(Math.max(0, d.vorjahr))).attr('height', (d) => Math.max(0, y(0) - y(Math.max(0, d.vorjahr))))
+      .attr('rx', 1).style('fill', 'var(--cds-chart-muted)');
+    const bw = x.bandwidth() * 0.55;
+    g.filter((d) => d.verbrauch != null).append('rect').attr('x', (x.bandwidth() - bw) / 2).attr('width', bw)
+      .attr('y', (d) => y(Math.max(0, d.verbrauch))).attr('height', (d) => Math.max(0, y(0) - y(Math.max(0, d.verbrauch))))
+      .attr('rx', 1).style('fill', dash.colors[0]).style('opacity', (d) => d.laufend ? 0.55 : 1);
+    g.append('text').attr('x', x.bandwidth() / 2).attr('y', h - 3).attr('text-anchor', 'middle')
+      .text((d) => monatsKurz[Number(d.monat.slice(5)) - 1]);
+    const tip = mk('div', 'ewh-tip'); tip.hidden = true; card.append(tip);
+    const fmtM = r.mengenEinheit === 'm³' ? window.ewhFmt.n1 : window.ewhFmt.n0;
+    const zeige = (ev, d) => {
+      const name = monatsLang[Number(d.monat.slice(5)) - 1] + ' ' + d.monat.slice(0, 4) + (d.laufend ? ' (bis heute)' : '');
+      tip.replaceChildren(mk('div', 'ewh-name', name),
+        mk('div', '', 'Verbrauch: ' + (d.verbrauch == null ? 'keine Daten' : fmtM(d.verbrauch) + ' ' + d.einheit)),
+        mk('div', 'ewh-cap', 'Vorjahr: ' + (d.vorjahr == null ? 'keine Daten' : fmtM(d.vorjahr) + ' ' + d.einheit)));
+      tip.hidden = false;
+      const cb = card.getBoundingClientRect(), bb = ev.currentTarget.getBoundingClientRect();
+      const tw = tip.offsetWidth;
+      let left = bb.left - cb.left + bb.width / 2 - tw / 2;
+      left = Math.max(4, Math.min(left, cb.width - tw - 4));
+      tip.style.left = left + 'px';
+      tip.style.top = (bb.top - cb.top - tip.offsetHeight - 6) + 'px';
+    };
+    g.append('rect').attr('x', 0).attr('y', 0).attr('width', x.bandwidth()).attr('height', h).style('fill', 'transparent')
+      .on('pointerenter', zeige).on('click', zeige).on('pointerleave', () => { tip.hidden = true; });
+  }
+});
+</script>
+
+</div>
+<script src="boot.js"></script>
+</body>
+</html>
