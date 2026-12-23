@@ -10,13 +10,13 @@ const ABR_STANDARD_ZAEHLER = {           // vorausgewählte Zähler der Mietwohn
   warmwasser: ['Mieter WW', 'Mieter WW?'],
   kaltwasser: ['Mieter KW', 'Mieter Waschmaschine']
 };
-const ABR_HAUPTZAEHLER = {               // Zähler für den Gesamtverbrauch des Gebäudes ('' = Summe aller Zähler des Mediums)
+const ABR_HAUPTZAEHLER = {               // nur Modus Heizkostenverordnung: Gesamtverbrauch des Gebäudes ('' = Summe aller Zähler)
   strom: 'Winter Verbrauch 1.8.0',
   waerme: '',
   warmwasser: '',
   kaltwasser: 'Wasserhauptanschluss'
 };
-const ABR_GRUNDKOSTEN_ANTEIL = {strom: 50, waerme: 50, warmwasser: 50, kaltwasser: 50}; // Vorschlag: Anteil Mieter an Grundkosten in %
+const ABR_GRUNDKOSTEN_ANTEIL = {strom: 50, waerme: 50, warmwasser: 50, kaltwasser: 50}; // Vorschlag Grundgebühr Mietwohnung = % des Grundpreises aus EWH+
 const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswerte aus mindestens so vielen Tagen Verbrauch
 
 (() => {
@@ -110,19 +110,23 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
       const brutto = (cent, istBrutto, st) => Number(cent) * (istBrutto === false || istBrutto === 'false' ? 1 + Number(st) : 1);
       const cent = brutto(k.arbeitspreisCent, k.arbeitspreisBrutto, k.steuer) + (m === 'kaltwasser' ? brutto(k.abwasserCent, k.abwasserBrutto, k.abwasserSteuer) : 0);
       preis = med.einheit === 'kWh' ? cent : cent / 100 * 1000; // ct/kWh bzw. €/m³ (Wasser in EWH+ in ct/l)
-      grund = Number(k.grundpreis) / (Number(k.grundpreisMonate) || 12) * (k.grundpreisBrutto === false || k.grundpreisBrutto === 'false' ? 1 + Number(k.steuer) : 1);
+      grund = Number(k.grundpreis) / (Number(k.grundpreisMonate) || 12) * (ABR_GRUNDKOSTEN_ANTEIL[m] != null ? ABR_GRUNDKOSTEN_ANTEIL[m] : 50) / 100 * (k.grundpreisBrutto === false || k.grundpreisBrutto === 'false' ? 1 + Number(k.steuer) : 1);
     }
     const haupt = ABR_HAUPTZAEHLER[m] && namen.includes(ABR_HAUPTZAEHLER[m]) ? ABR_HAUPTZAEHLER[m] : SUMME;
     return {
-      v: 2, zaehler: auswahl, haupt, start, ende, voraus: '', modus: med.hkv ? 'tarif' : 'tarif',
-      anteilGrund: String(ABR_GRUNDKOSTEN_ANTEIL[m] != null ? ABR_GRUNDKOSTEN_ANTEIL[m] : 50),
+      v: 3, zaehler: auswahl, haupt, start, ende, voraus: '', modus: 'tarif',
       perioden: [{von: start, bis: ende, preis: zahlTxt(preis, 4), grund: zahlTxt(grund, 2)}],
       hkv: {kosten: '', verbrauchsanteil: '70', flaecheMieter: '', flaecheGesamt: '', gesamtVerbrauch: ''}
     };
   };
   const zustand = (m, zaehler) => {
     let st = lies(keyMedium(m));
-    if (!st || st.v !== 2) st = vorschlag(m, zaehler);
+    if (st && st.v === 2) { // Umstellung: Grundgebühr war Gesamtbetrag des Gebäudes, jetzt direkt Betrag der Mietwohnung
+      const a = zahl(st.anteilGrund) / 100;
+      st.perioden.forEach((pr) => { pr.grund = zahlTxt(zahl(pr.grund) * a, 2); });
+      delete st.anteilGrund; st.v = 3;
+    }
+    if (!st || st.v !== 3) st = vorschlag(m, zaehler);
     st.zaehler = st.zaehler.filter((n) => zaehler.some((x) => x.name === n));
     if (st.haupt !== SUMME && !zaehler.some((x) => x.name === st.haupt)) st.haupt = SUMME;
     return st;
@@ -174,23 +178,20 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
     const uniq = (arr) => arr.filter((x, i) => arr.indexOf(x) === i);
     hinweise.splice(0, hinweise.length, ...uniq(hinweise));
 
-    const anteilGrund = Math.min(100, Math.max(0, zahl(st.anteilGrund))) / 100;
     const zeilen = [];
     for (const pr of per) {
       const a = tag0(pr.von), b = tag0(plusTage(pr.bis, 1));
       const tage = Math.round((b - a) / T);
       const mMieter = gewaehlt.reduce((s, z) => s + mengeZ(z, a, b), 0);
-      const mGesamt = gesamtZaehler.reduce((s, z) => s + mengeZ(z, a, b), 0);
+      const mGesamt = hkv ? gesamtZaehler.reduce((s, z) => s + mengeZ(z, a, b), 0) : 0;
       const preis = zahl(pr.preis) * med.faktorPreis;
       const grundMonat = zahl(pr.grund);
-      const arbeitGesamt = mGesamt * preis, grundGesamt = grundMonat * 12 / 365 * tage;
-      const quote = mGesamt > 0 ? mMieter / mGesamt : 0;
-      zeilen.push({von: pr.von, bis: pr.bis, tage, mMieter, mGesamt, preis, preisTxt: pr.preis, grundMonat, arbeitGesamt, grundGesamt,
-        quote, arbeitMieter: arbeitGesamt * quote, grundMieter: grundGesamt * anteilGrund});
+      const arbeit = mMieter * preis, grund = grundMonat * 12 / 365 * tage;
+      zeilen.push({von: pr.von, bis: pr.bis, tage, mMieter, mGesamt, preis, preisTxt: pr.preis, grundMonat, arbeit, grund});
     }
     const sum = (k) => zeilen.reduce((s, z) => s + z[k], 0);
     const mMieter = sum('mMieter'), mGesamt = sum('mGesamt');
-    if (mMieter > mGesamt + 1e-6) hinweise.push('Der Verbrauch der Mietwohnung ist größer als der Gesamtverbrauch – Auswahl des Gesamtzählers prüfen.');
+    if (hkv && mMieter > mGesamt + 1e-6) hinweise.push('Der Verbrauch der Mietwohnung ist größer als der Gesamtverbrauch – Auswahl des Gesamtzählers prüfen.');
     let anteil, hkvDaten = null;
     if (hkv) {
       const K = zahl(st.hkv.kosten), v = zahl(st.hkv.verbrauchsanteil) / 100;
@@ -205,13 +206,24 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
       hkvDaten = {K, v, fM, fG, mG, verbr, flaeche};
       anteil = verbr + flaeche;
     } else {
-      anteil = sum('arbeitMieter') + sum('grundMieter');
+      anteil = sum('arbeit') + sum('grund');
     }
     anteil = Math.round(anteil * 100) / 100;
     const voraus = zahl(st.voraus);
-    const staende = gewaehlt.concat(gesamtZaehler.filter((z) => !gewaehlt.includes(z))).map((z) => ({name: z.name, mieter: gewaehlt.includes(z), anfang: stand(z, tS), ende: stand(z, tE), menge: mengeZ(z, tS, tE), faktor: z.mengenFaktor}));
-    return {med, m, st, zeilen, gewaehlt, gesamtZaehler, mMieter, mGesamt, anteilGrund, hkv: hkvDaten, anteil, voraus, saldo: Math.round((anteil - voraus) * 100) / 100,
-      arbeitGesamt: sum('arbeitGesamt'), grundGesamt: sum('grundGesamt'), arbeitMieter: sum('arbeitMieter'), grundMieter: sum('grundMieter'), staende, hinweise};
+    const staende = [];
+    const bereich = (z, mieter) => {
+      const segs = z.segmente && z.segmente.length ? z.segmente : [{name: z.name, nummer: z.nummer || '', von: -Infinity, bis: Infinity, versatz: 0}];
+      const teile = segs.map((sg, i) => ({sg, a: Math.max(tS, i ? sg.von : -Infinity), b: Math.min(tE, i < segs.length - 1 ? sg.bis : Infinity)})).filter((x) => x.b > x.a);
+      for (const {sg, a, b} of teile) {
+        const sa = stand(z, a), sb = stand(z, b);
+        const roh = (x) => Object.assign({}, x, {roh: (wert(z.punkte, x === sa ? a : b).v - sg.versatz) * z.mengenFaktor});
+        staende.push({nummer: sg.nummer || '', name: sg.name, mieter, anfangT: a, endeT: b, endeTxt: b === tE ? datS(st.ende) : dat(b), anfang: roh(sa), ende: roh(sb), menge: mengeZ(z, a, b), faktor: z.mengenFaktor});
+      }
+    };
+    gewaehlt.forEach((z) => bereich(z, true));
+    if (hkv) gesamtZaehler.filter((z) => !gewaehlt.includes(z)).forEach((z) => bereich(z, false));
+    return {med, m, st, zeilen, gewaehlt, gesamtZaehler, mMieter, mGesamt, hkv: hkvDaten, anteil, voraus, saldo: Math.round((anteil - voraus) * 100) / 100,
+      arbeit: sum('arbeit'), grund: sum('grund'), staende, hinweise};
   };
 
   /* ---------- Tabellen (Bildschirm + Brief) ---------- */
@@ -229,13 +241,12 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
     const w = mk('div', 'ewh-tablewrap'); w.append(t); return w;
   };
   const artTxt = (w) => !w ? '–' : w.art === 'abgelesen' ? 'abgelesen' : w.art === 'interpoliert' ? 'interpoliert' : 'geschätzt';
-  const standZelle = (s, x) => { const d = mk('span'); d.append((s.faktor === 1 ? f1(x.roh) : f3(x.roh)) + ' '); d.append(mk('span', 'abr-d', artTxt(x) + (s.anfang.zaehler !== s.ende.zaehler ? ' · ' + x.zaehler : ''))); return d; };
-
+  
   const abschnitt = (r, nr, brief) => {
     const med = r.med, st = r.st;
     const box = mk('section', 'abr-abschnitt');
     box.append(mk(brief ? 'h3' : 'h4', '', (nr ? nr + '. ' : '') + med.titel));
-    box.append(mk('p', 'abr-meta', 'Abrechnungszeitraum ' + datS(st.start) + ' – ' + datS(st.ende) + ' · Zähler Mietwohnung: ' + r.gewaehlt.map((z) => z.name).join(', ')));
+    box.append(mk('p', 'abr-meta', 'Abrechnungszeitraum ' + datS(st.start) + ' – ' + datS(st.ende) + ' · Zähler-Nr. ' + r.staende.filter((x) => x.mieter).map((x) => x.nummer || '–').join(', ')));
     if (r.hkv) {
       const h = r.hkv;
       box.append(mk('p', 'abr-sub', 'a) Gesamtkosten des Gebäudes'));
@@ -251,28 +262,26 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
         {cls: 'ewh-summe', zellen: ['Ihr Kostenanteil', '', '', eur(r.anteil)]}
       ]));
     } else {
-      box.append(mk('p', 'abr-sub', 'a) Gesamtkosten des Gebäudes (' + (st.haupt === SUMME ? 'Summe aller Zähler' : 'Zähler ' + st.haupt) + ')'));
-      box.append(tabelle([['Zeitraum / Tarif'], ['Verbrauch', 1], ['Kosten', 1]], r.zeilen.map((z) => {
+      box.append(mk('p', 'abr-sub', 'a) Kosten nach Verbrauch der Mietwohnung'));
+      box.append(tabelle([['Zeitraum / Tarif'], ['Verbrauch', 1], ['Betrag', 1]], r.zeilen.map((z) => {
         const c = mk('div'); c.append(mk('div', '', datS(z.von) + ' – ' + datS(z.bis) + ' (' + z.tage + ' Tage)'),
-          mk('div', 'abr-d', 'Arbeitspreis ' + (z.preisTxt || '0') + ' ' + med.preisEinheit + ' = ' + eur(z.arbeitGesamt) + ' · Grundpreis ' + f2(z.grundMonat) + ' €/Monat = ' + eur(z.grundGesamt)));
-        return {zellen: [c, menge(z.mGesamt, med.einheit), eur(z.arbeitGesamt + z.grundGesamt)]};
-      }).concat([{cls: 'ewh-summe', zellen: ['Gesamtkosten', menge(r.mGesamt, med.einheit), eur(r.arbeitGesamt + r.grundGesamt)]}])));
-      box.append(mk('p', 'abr-sub', 'b) Verteilerschlüssel und Ihr Anteil'));
-      box.append(mk('p', 'abr-d', 'Arbeitskosten nach gemessenem Verbrauch der Mietwohnung im Verhältnis zum Gesamtverbrauch; Grundkosten (Grund-/Zählerpreis) zu einem festen Anteil von ' + f1(r.anteilGrund * 100) + ' %. Grundpreise anteilig nach Tagen (Monatsbetrag × 12 ÷ 365).'));
-      box.append(tabelle([['Kostenart'], ['Schlüssel', 1], ['Ihr Anteil', 1]], [
-        {zellen: ['Arbeitskosten (' + eur(r.arbeitGesamt) + ')', menge(r.mMieter, med.einheit) + ' von ' + menge(r.mGesamt, med.einheit), eur(r.arbeitMieter)]},
-        {zellen: ['Grundkosten (' + eur(r.grundGesamt) + ')', f1(r.anteilGrund * 100) + ' %', eur(r.grundMieter)]},
-        {cls: 'ewh-summe', zellen: ['Ihr Kostenanteil', '', eur(r.anteil)]}
-      ]));
+          mk('div', 'abr-d', 'Arbeitspreis ' + (z.preisTxt || '0') + ' ' + med.preisEinheit + ' × ' + menge(z.mMieter, med.einheit) + ' = ' + eur(z.arbeit)),
+          mk('div', 'abr-d', 'Grundgebühr ' + f2(z.grundMonat) + ' €/Monat × 12 ÷ 365 × ' + z.tage + ' Tage = ' + eur(z.grund)));
+        return {zellen: [c, menge(z.mMieter, med.einheit), eur(z.arbeit + z.grund)]};
+      }).concat([{cls: 'ewh-summe', zellen: [(() => { const d = mk('div'); d.append(mk('div', '', 'Ihre Kosten'), mk('div', 'abr-d', 'Verbrauch ' + eur(r.arbeit) + ' + Grundgebühr ' + eur(r.grund))); return d; })(), menge(r.mMieter, med.einheit), eur(r.anteil)]}])));
+      box.append(mk('p', 'abr-d', 'Abrechnung nach dem gemessenen Verbrauch des Zählers der Mietwohnung zu den vereinbarten Preisen.'));
     }
     box.append(tabelle([['Abrechnung'], ['Betrag', 1]], [
       {zellen: ['Ihr Kostenanteil', eur(r.anteil)]},
       {zellen: ['abzüglich Ihrer Vorauszahlungen', '− ' + eur(r.voraus)]},
       {cls: 'ewh-saldozeile', zellen: [r.saldo >= 0 ? 'Nachzahlung' : 'Guthaben', eur(Math.abs(r.saldo))]}
     ]));
-    box.append(mk('p', 'abr-sub', (r.hkv ? 'c' : 'c') + ') Zählerstände'));
-    box.append(tabelle([['Zähler'], ['Anfang ' + datS(st.start), 1], ['Ende ' + datS(st.ende), 1], ['Verbrauch', 1]],
-      r.staende.map((s) => ({zellen: [s.name + (s.mieter ? '' : ' (Gesamt)'), standZelle(s, s.anfang), standZelle(s, s.ende), menge(s.menge, med.einheit)]}))));
+    box.append(mk('p', 'abr-sub', (r.hkv ? 'c' : 'b') + ') Zählerstände'));
+    const fz = (s, x) => { const d = mk('span'); d.append((s.faktor === 1 ? f1(x.roh) : f3(x.roh)) + ' '); d.append(mk('span', 'abr-d', artTxt(x))); return d; };
+    box.append(tabelle([['Zähler-Nr.'], ['Von', 1], ['Stand', 1], ['Bis', 1], ['Stand', 1], ['Verbrauch', 1]],
+      r.staende.map((s) => ({zellen: [(() => { const d = mk('div'); d.append(mk('div', '', s.nummer || '(ohne Nr.)'), mk('div', 'abr-d', s.mieter ? (s.nummer ? '' : s.name) : 'Gesamtzähler' + (s.nummer ? '' : ' ' + s.name))); return d; })(),
+        dat(s.anfangT), fz(s, s.anfang), s.endeTxt, fz(s, s.ende), menge(s.menge, med.einheit)]}))));
+    if (r.staende.some((s) => s.mieter && !s.nummer)) box.append(mk('p', 'abr-warn', 'Zählernummer fehlt – bitte in EWH+ beim Zähler die „Zählernummer“ eintragen.'));
     const noten = [];
     const alle = r.staende.flatMap((s) => [s.anfang, s.ende]);
     if (alle.some((w) => w.art === 'interpoliert')) noten.push('„interpoliert“: Stand zum Stichtag linear aus den Ablesungen davor und danach berechnet.');
@@ -316,7 +325,7 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
     b.append(mk('h2', 'abr-betreff', 'Verbrauchskostenabrechnung für den Zeitraum ' + datS(vonMin) + ' bis ' + datS(bisMax)));
     b.append(mk('p', 'abr-objekt', 'Mietobjekt: ' + stamm.objekt));
     b.append(mk('p', '', 'Guten Tag ' + stamm.mieter.trim() + ','));
-    b.append(mk('p', '', 'hiermit rechne ich die Verbrauchskosten (' + ergebnisse.map((r) => r.med.titel).join(', ') + ') für den oben genannten Zeitraum ab. Die Gesamtkosten, der jeweilige Verteilerschlüssel, die Berechnung Ihres Anteils und der Abzug Ihrer Vorauszahlungen sind nachfolgend aufgeführt.'));
+    b.append(mk('p', '', 'hiermit rechne ich die Verbrauchskosten (' + ergebnisse.map((r) => r.med.titel).join(', ') + ') für den oben genannten Zeitraum ab. Grundlage ist der gemessene Verbrauch der Zähler Ihrer Wohnung; Preise, Berechnung und der Abzug Ihrer Vorauszahlungen sind nachfolgend aufgeführt.'));
     ergebnisse.forEach((r, i) => b.append(abschnitt(r, i + 1, true)));
 
     const gesamt = Math.round(ergebnisse.reduce((s, r) => s + r.saldo, 0) * 100) / 100;
@@ -394,7 +403,7 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
       setTimeout(() => window.print(), 80);
     });
     d.append(knopf, meld);
-    d.append(mk('p', 'abr-d', 'Hinweis: Die Abrechnung enthält die formalen Mindestangaben (Gesamtkosten, Verteilerschlüssel, Berechnung des Anteils, Abzug der Vorauszahlungen). Ob die Umlage zulässig ist, richtet sich nach Ihrem Mietvertrag – keine Rechtsberatung.'));
+    d.append(mk('p', 'abr-d', 'Hinweis: Die Abrechnung enthält Zählernummern, Zählerstände, Preise, Berechnung und Abzug der Vorauszahlungen. Ob die Umlage zulässig ist, richtet sich nach Ihrem Mietvertrag – keine Rechtsberatung.'));
     box.append(d);
   });
 
@@ -428,9 +437,11 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
       c.addEventListener('change', () => { st.zaehler = zaehler.filter((y) => y === x ? c.checked : st.zaehler.includes(y.name)).map((y) => y.name); merke(); });
       l.append(c, ' ' + x.name + (x.untertitel ? ' · ' + x.untertitel : '')); fz.append(l);
     }
+    if (med.hkv && st.modus === 'hkv') {
     const hl = mk('label', 'abr-in'); hl.append(mk('span', '', 'Gesamtverbrauch des Gebäudes aus'));
     const hs = mk('select'); hs.append(new Option('Summe aller ' + med.titel + '-Zähler', SUMME), ...zaehler.map((x) => new Option(x.name, x.name)));
     hs.value = st.haupt; hs.addEventListener('change', () => { st.haupt = hs.value; merke(); }); hl.append(hs); fz.append(hl);
+    }
     form.append(fz);
 
     const fzr = mk('fieldset', 'abr-feld abr-reihe'); fzr.append(mk('legend', '', 'Abrechnungszeitraum'));
@@ -459,14 +470,14 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
         feld('Gesamtverbrauch (leer = aus Zählern)', 'zahl', st.hkv.gesamtVerbrauch, (v) => { st.hkv.gesamtVerbrauch = v; merke(); }));
       form.append(fh);
     } else {
-      const ft = mk('fieldset', 'abr-feld'); ft.append(mk('legend', '', 'Tarifzeiträume (Preise für das ganze Gebäude, brutto)'));
+      const ft = mk('fieldset', 'abr-feld'); ft.append(mk('legend', '', 'Tarifzeiträume (Preise brutto)'));
       st.perioden.forEach((pr, i) => {
         const zeile = mk('div', 'abr-reihe abr-periode');
         zeile.append(mk('span', 'abr-nr', String(i + 1)),
           feld('Von', 'date', pr.von, (v) => { pr.von = v; if (i === 0) st.start = v; else st.perioden[i - 1].bis = plusTage(v, -1); neu(); }),
           feld('Bis', 'date', pr.bis, (v) => { pr.bis = v; if (i === st.perioden.length - 1) st.ende = v; else st.perioden[i + 1].von = plusTage(v, 1); neu(); }),
           feld('Arbeitspreis (' + med.preisEinheit + ')', 'zahl', pr.preis, (v) => { pr.preis = v; merke(); }),
-          feld('Grundpreis gesamt (€/Monat)', 'zahl', pr.grund, (v) => { pr.grund = v; merke(); }));
+          feld('Grundgebühr Mietwohnung (€/Monat)', 'zahl', pr.grund, (v) => { pr.grund = v; merke(); }));
         if (st.perioden.length > 1) {
           const x = mk('button', 'abr-x', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Tarifzeitraum ' + (i + 1) + ' entfernen');
           x.addEventListener('click', () => { if (i > 0) st.perioden[i - 1].bis = pr.bis; else st.perioden[1].von = pr.von; st.perioden.splice(i, 1); neu(); });
@@ -483,7 +494,6 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
         l.bis = mitte; neu();
       });
       ft.append(plus, mk('p', 'abr-tipp', 'Beim Tarifwechsel das Ende des ersten Zeitraums auf den letzten Tag des alten Tarifs setzen – der nächste beginnt automatisch am Folgetag.'));
-      ft.append(feld('Anteil Mieter an den Grundkosten (%)', 'zahl', st.anteilGrund, (v) => { st.anteilGrund = v; merke(); }));
       form.append(ft);
     }
     const reset = mk('button', 'abr-reset', 'Eingaben zurücksetzen'); reset.type = 'button';

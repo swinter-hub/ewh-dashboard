@@ -149,9 +149,10 @@ fieldset.abr-reihe{flex-direction:row}
   .abr-datum{margin-top:6mm}
   .abr-betreff{font-size:12pt;margin:0 0 2mm}
   .abr-objekt{margin:0 0 5mm}
-  .abr-abschnitt{margin:5mm 0}
-  .abr-brief tr,.abr-brief .abr-sub,.abr-brief h3{break-inside:avoid;break-after:avoid-page}
-  .abr-brief .ewh-tablewrap{break-inside:avoid}
+  .abr-abschnitt{margin:5mm 0;display:block!important}
+  .abr-brief .abr-warn{display:none}
+  .abr-brief tr{break-inside:avoid}
+  .abr-brief .abr-sub,.abr-brief h3{break-after:avoid-page}
   html:has(body.druck-abrechnung){background:#fff!important}
   .abr-abschnitt h3{font-size:11pt;margin:0 0 1mm;font-family:inherit}
   .abr-unterschrift{margin-top:14mm;border-top:0.5pt solid #000;width:70mm;padding-top:1mm;font-size:9pt}
@@ -286,12 +287,13 @@ dash.loader('ablesungen', {
           zaehlerId: String(c.uuid), zaehler: String(c.counterName || ''), typ: String(c.counterType || ''),
           einheit: String(c.counterUnit || ''), veraltet: c.outdated === true,
           nachfolger: String(c.uuidOfSubsequentlyUsedCounter || ''),
+          nummer: String(c.counterId || '').trim(),
           datum: String(e.date).slice(0, 19), wert: Number(e.value)
         });
       }
     }
     return {
-      columns: ['zaehlerId', 'zaehler', 'typ', 'einheit', 'veraltet', 'nachfolger', 'datum', 'wert'],
+      columns: ['zaehlerId', 'zaehler', 'typ', 'einheit', 'veraltet', 'nachfolger', 'nummer', 'datum', 'wert'],
       rows,
       meta: [{label: 'Datei zuletzt geändert in EWH+', value: String(haus.lastUpdated || '')}]
     };
@@ -345,7 +347,7 @@ dash.calc('reihen', {
   fn: (ablesungen) => {
     const byId = new Map();
     for (const r of ablesungen) {
-      if (!byId.has(r.zaehlerId)) byId.set(r.zaehlerId, {id: r.zaehlerId, name: r.zaehler, typ: r.typ, einheit: r.einheit, veraltet: r.veraltet === true || r.veraltet === 'true', nachfolger: r.nachfolger, werte: []});
+      if (!byId.has(r.zaehlerId)) byId.set(r.zaehlerId, {id: r.zaehlerId, name: r.zaehler, typ: r.typ, einheit: r.einheit, veraltet: r.veraltet === true || r.veraltet === 'true', nachfolger: r.nachfolger, nummer: r.nummer || '', werte: []});
       const t = Date.parse(r.datum);
       if (!isNaN(t) && isFinite(Number(r.wert))) byId.get(r.zaehlerId).werte.push([t, Number(r.wert)]);
     }
@@ -365,7 +367,7 @@ dash.calc('reihen', {
       for (const k of kette) {
         if (!k.werte.length) continue;
         const versatz = punkte.length ? punkte[punkte.length - 1][1] - k.werte[0][1] : 0;
-        segmente.push({name: k.name, von: k.werte[0][0], bis: k.werte[k.werte.length - 1][0], versatz});
+        segmente.push({name: k.name, nummer: k.nummer || '', von: k.werte[0][0], bis: k.werte[k.werte.length - 1][0], versatz});
         for (const [t, v] of k.werte) punkte.push([t, v + versatz]);
       }
       const wasser = z.typ.startsWith('WATER');
