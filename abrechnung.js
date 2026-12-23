@@ -315,9 +315,8 @@ const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswert
 
     const b = mk('div', 'abr-brief');
     const datum = stamm.datum || iso(new Date());
-    const absZeile = mk('div', 'abr-absender-zeile', [stamm.vermieter, stamm.vermieterAnschrift.replace(/\n+/g, ', ')].filter(Boolean).join(' · '));
     const kopf = mk('div', 'abr-briefkopf');
-    const an = mk('div', 'abr-anschrift'); an.append(absZeile, mk('div', 'abr-adr', stamm.mieter + '\n' + stamm.mieterAnschrift));
+    const an = mk('div', 'abr-anschrift'); an.append(mk('div', 'abr-adr', stamm.mieter + '\n' + stamm.mieterAnschrift));
     const rechts = mk('div', 'abr-rechts'); rechts.append(mk('div', 'abr-adr', stamm.vermieter + '\n' + stamm.vermieterAnschrift), mk('div', 'abr-datum', (stamm.ort ? stamm.ort + ', ' : '') + datS(datum)));
     kopf.append(an, rechts);
     b.append(kopf);
