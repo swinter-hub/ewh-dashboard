@@ -1,36 +1,46 @@
-/* Verbrauchsabrechnung für die Mietwohnung – je Medium ein Tab.
+/* Verbrauchs- und Nebenkostenabrechnung für die Mietwohnung.
  * Liest die Zählerreihen ('reihen') und Verträge ('tarife') aus der geladenen Haus.json.
- * Eingaben werden nur auf diesem Gerät gespeichert (localStorage).
+ * Alle Eingaben (auch Namen und Anschriften) bleiben nur auf diesem Gerät (localStorage).
  *
  * EINSTELLUNGEN
  */
-const ABR_STANDARD_ZAEHLER = {           // vorausgewählte Zähler je Medium (Namen wie in EWH+)
+const ABR_STANDARD_ZAEHLER = {           // vorausgewählte Zähler der Mietwohnung je Medium (Namen wie in EWH+)
   strom: ['Mietwohnung'],
   waerme: [],
   warmwasser: ['Mieter WW', 'Mieter WW?'],
   kaltwasser: ['Mieter KW', 'Mieter Waschmaschine']
 };
-const ABR_GRUNDPREIS_ANTEIL_MIETER = 0.5; // Vorschlag Grundgebühr Strom = Anteil am Grundpreis des Stromvertrags
+const ABR_HAUPTZAEHLER = {               // Zähler für den Gesamtverbrauch des Gebäudes ('' = Summe aller Zähler des Mediums)
+  strom: 'Winter Verbrauch 1.8.0',
+  waerme: '',
+  warmwasser: '',
+  kaltwasser: 'Wasserhauptanschluss'
+};
+const ABR_GRUNDKOSTEN_ANTEIL = {strom: 50, waerme: 50, warmwasser: 50, kaltwasser: 50}; // Vorschlag: Anteil Mieter an Grundkosten in %
+const ABR_SCHAETZ_BASIS_TAGE = 30;       // Hochrechnung fehlender Stichtagswerte aus mindestens so vielen Tagen Verbrauch
 
 (() => {
   const MEDIEN = {
-    strom: {titel: 'Strom', einheit: 'kWh', preisEinheit: 'ct/kWh', faktorPreis: 0.01, passt: (z) => z.kategorie === 'Strom' && !z.ertrag && z.typ !== 'HEAT_PUMP', vertrag: 'ELECTRICITY'},
-    waerme: {titel: 'Wärme', einheit: 'kWh', preisEinheit: 'ct/kWh', faktorPreis: 0.01, passt: (z) => /HEAT/.test(z.typ) && z.typ !== 'HEAT_PUMP', vertrag: null},
-    warmwasser: {titel: 'Warmwasser', einheit: 'm³', preisEinheit: '€/m³', faktorPreis: 1, passt: (z) => z.typ === 'WATER_WARM', vertrag: 'WATER_WARM'},
-    kaltwasser: {titel: 'Kaltwasser', einheit: 'm³', preisEinheit: '€/m³', faktorPreis: 1, passt: (z) => z.typ === 'WATER_COLD', vertrag: 'WATER_COLD'}
+    strom: {titel: 'Strom', einheit: 'kWh', preisEinheit: 'ct/kWh', faktorPreis: 0.01, passt: (z) => z.kategorie === 'Strom' && !z.ertrag && z.typ !== 'HEAT_PUMP', vertrag: 'ELECTRICITY', hkv: false},
+    waerme: {titel: 'Wärme (Heizung)', einheit: 'kWh', preisEinheit: 'ct/kWh', faktorPreis: 0.01, passt: (z) => /HEAT/.test(z.typ) && z.typ !== 'HEAT_PUMP', vertrag: null, hkv: true},
+    warmwasser: {titel: 'Warmwasser', einheit: 'm³', preisEinheit: '€/m³', faktorPreis: 1, passt: (z) => z.typ === 'WATER_WARM', vertrag: 'WATER_WARM', hkv: true},
+    kaltwasser: {titel: 'Kaltwasser / Abwasser', einheit: 'm³', preisEinheit: '€/m³', faktorPreis: 1, passt: (z) => z.typ === 'WATER_COLD', vertrag: 'WATER_COLD', hkv: false}
   };
+  const REIHENFOLGE = ['strom', 'waerme', 'warmwasser', 'kaltwasser'];
   const VIRTUELL = ['haus-eigen', 'wasser-nicht-erfasst'];
+  const SUMME = '__summe__';
   const T = 86400000;
   const de = d3.formatLocale({decimal: ',', thousands: '.', grouping: [3], currency: ['', ' €']});
-  const f0 = de.format(',.0f'), f1 = de.format(',.1f'), f2 = de.format(',.2f'), f3 = de.format(',.3f');
+  const f1 = de.format(',.1f'), f2 = de.format(',.2f'), f3 = de.format(',.3f'), f4 = de.format(',.4f');
   const eur = (v) => f2(v) + ' €';
   const menge = (v, e) => (e === 'm³' ? f3(v) : f1(v)) + ' ' + e;
   const iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   const tag0 = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).getTime(); };
   const plusTage = (s, n) => { const d = new Date(tag0(s)); d.setDate(d.getDate() + n); return iso(d); };
-  const dat = (t) => new Date(t).toLocaleDateString('de-DE');
+  const plusMonate = (s, n) => { const d = new Date(tag0(s)); d.setMonth(d.getMonth() + n); return iso(d); };
+  const dat = (t) => new Date(t).toLocaleDateString('de-DE', {day: '2-digit', month: '2-digit', year: 'numeric'});
   const datS = (s) => dat(tag0(s));
-  const zahl = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(/\./g, '').replace(',', '.')); return isFinite(n) ? n : 0; };
+  const zahl = (v) => { const t = String(v == null ? '' : v).trim(); const n = parseFloat(/,/.test(t) ? t.replace(/\./g, '').replace(',', '.') : t); return isFinite(n) ? n : 0; };
   const zahlTxt = (n, d) => n == null || n === '' ? '' : String(Math.round(n * 10 ** d) / 10 ** d).replace('.', ',');
   const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const ip = (p, t) => {
@@ -41,57 +51,95 @@ const ABR_GRUNDPREIS_ANTEIL_MIETER = 0.5; // Vorschlag Grundgebühr Strom = Ante
     return p[p.length - 1][1];
   };
 
-  // Stand zum Zeitpunkt t; liegt t bis zu 1 Tag vor der ersten bzw. nach der letzten Ablesung, zählt diese Ablesung
+  /* Stand zum Zeitpunkt t mit Art der Ermittlung:
+   *  abgelesen     – Ablesung innerhalb eines Tages um t
+   *  interpoliert  – linear zwischen Ablesung davor und danach
+   *  hochgerechnet – außerhalb der Ablesungen, aus dem Ø-Verbrauch der nächstgelegenen ≥ 30 Tage geschätzt */
   const wert = (p, t) => {
     if (!p.length) return null;
-    if (t < p[0][0] && p[0][0] - t < T) return p[0][1];
-    if (t > p[p.length - 1][0] && t - p[p.length - 1][0] < T) return p[p.length - 1][1];
-    return ip(p, t);
+    const nah = p.find((q) => Math.abs(q[0] - t) < T);
+    const vor = p.filter((q) => q[0] <= t).pop() || null, nach = p.find((q) => q[0] >= t) || null;
+    if (nah) return {v: t < p[0][0] ? p[0][1] : t > p[p.length - 1][0] ? p[p.length - 1][1] : ip(p, t), art: 'abgelesen', vor, nach, tage: 0};
+    if (t >= p[0][0] && t <= p[p.length - 1][0]) return {v: ip(p, t), art: 'interpoliert', vor, nach, tage: 0};
+    if (p.length < 2) return null;
+    const B = ABR_SCHAETZ_BASIS_TAGE * T;
+    if (t > p[p.length - 1][0]) {
+      const l = p[p.length - 1];
+      const k = p.slice(0, -1).filter((q) => l[0] - q[0] >= B).pop() || p[0];
+      const rate = (l[1] - k[1]) / (l[0] - k[0]);
+      return {v: l[1] + rate * (t - l[0]), art: 'hochgerechnet', vor: l, nach: null, tage: Math.round((t - l[0]) / T), basis: [k[0], l[0]]};
+    }
+    const f = p[0];
+    const k = p.slice(1).find((q) => q[0] - f[0] >= B) || p[p.length - 1];
+    const rate = (k[1] - f[1]) / (k[0] - f[0]);
+    return {v: Math.max(0, f[1] - rate * (f[0] - t)), art: 'hochgerechnet', vor: null, nach: f, tage: Math.round((f[0] - t) / T), basis: [f[0], k[0]]};
   };
 
-  // Medien-Unterreiter
+  // Unterreiter
   document.querySelectorAll('.abr-mtab').forEach((b) => b.addEventListener('click', () => {
     document.querySelectorAll('.abr-mtab').forEach((x) => x.classList.toggle('abr-mtab-on', x === b));
     document.querySelectorAll('.abr-box').forEach((box) => { box.hidden = box.dataset.medium !== b.dataset.medium; });
   }));
 
-  const speicherKey = (m) => 'ewh-abrechnung-' + m;
-  const laden = (m) => { try { return JSON.parse(localStorage.getItem(speicherKey(m)) || 'null'); } catch (e) { return null; } };
-  const speichern = (m, st) => { try { localStorage.setItem(speicherKey(m), JSON.stringify(st)); } catch (e) { /* egal */ } };
+  // Speicher
+  const lies = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+  const schreib = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* egal */ } };
+  const KEY_STAMM = 'ewh-abrechnung-stamm';
+  const keyMedium = (m) => 'ewh-abrechnung-v2-' + m;
+  const stammStandard = () => ({vermieter: '', vermieterAnschrift: '', mieter: '', mieterAnschrift: '', objekt: '', iban: '', ziel: '30', ort: '', datum: iso(new Date()), medien: ['strom']});
+  let stamm = Object.assign(stammStandard(), lies(KEY_STAMM) || {});
+  const merkeStamm = () => schreib(KEY_STAMM, stamm);
 
-  const vorschlag = (m, zaehler, tarife) => {
+  const zaehlerFuer = (m) => { const z = dash.data('reihen'); return (z.status === 'ok' ? z.data : []).filter((x) => !VIRTUELL.includes(x.id) && MEDIEN[m].passt(x)); };
+  const tarifDaten = () => { const t = dash.data('tarife'); return t.status === 'ok' ? t.data : []; };
+
+  const vorschlag = (m, zaehler) => {
     const med = MEDIEN[m];
-    const namen0 = ABR_STANDARD_ZAEHLER[m] || [];
-    const basis = zaehler.filter((z) => namen0.includes(z.name));
-    const liste = basis.length ? basis : zaehler;
-    const letzte = Math.min(...liste.map((z) => z.punkte[z.punkte.length - 1][0]));
-    const erste = Math.max(...liste.map((z) => z.punkte[0][0]));
-    const ende = iso(new Date(letzte));
-    const jan = new Date(letzte).getFullYear() + '-01-01';
-    const start = tag0(jan) >= erste - T ? jan : iso(new Date(erste));
+    const namen = zaehler.map((z) => z.name);
+    const auswahl = (ABR_STANDARD_ZAEHLER[m] || []).filter((n) => namen.includes(n));
+    const liste = zaehler.filter((z) => auswahl.includes(z.name));
+    const basis = liste.length ? liste : zaehler;
+    const letzte = basis.length ? Math.min(...basis.map((z) => z.punkte[z.punkte.length - 1][0])) : Date.now();
+    const jahr = new Date(letzte).getFullYear();
+    const start = (new Date(letzte).getMonth() >= 10 ? jahr : jahr - 1) + '-01-01'; // ab November: laufendes Jahr, sonst Vorjahr
+    const ende = start.slice(0, 4) + '-12-31';
     let preis = 0, grund = 0;
-    const k = (tarife || []).filter((x) => x.typ === med.vertrag && Number(x.arbeitspreisCent) > 0)
+    const k = tarifDaten().filter((x) => x.typ === med.vertrag && Number(x.arbeitspreisCent) > 0)
       .sort((a, b) => (Date.parse(b.ende) || 9e15) - (Date.parse(a.ende) || 9e15))[0];
     if (k) {
       const brutto = (cent, istBrutto, st) => Number(cent) * (istBrutto === false || istBrutto === 'false' ? 1 + Number(st) : 1);
       const cent = brutto(k.arbeitspreisCent, k.arbeitspreisBrutto, k.steuer) + (m === 'kaltwasser' ? brutto(k.abwasserCent, k.abwasserBrutto, k.abwasserSteuer) : 0);
-      preis = m === 'strom' || m === 'waerme' ? cent : cent / 100 * 1000; // ct/kWh bzw. €/m³ (Wasser in EWH+ in ct/l)
-      if (m === 'strom') grund = Number(k.grundpreis) / (Number(k.grundpreisMonate) || 12) * ABR_GRUNDPREIS_ANTEIL_MIETER * (k.grundpreisBrutto === false || k.grundpreisBrutto === 'false' ? 1 + Number(k.steuer) : 1);
+      preis = med.einheit === 'kWh' ? cent : cent / 100 * 1000; // ct/kWh bzw. €/m³ (Wasser in EWH+ in ct/l)
+      grund = Number(k.grundpreis) / (Number(k.grundpreisMonate) || 12) * (k.grundpreisBrutto === false || k.grundpreisBrutto === 'false' ? 1 + Number(k.steuer) : 1);
     }
-    const namen = zaehler.map((z) => z.name);
+    const haupt = ABR_HAUPTZAEHLER[m] && namen.includes(ABR_HAUPTZAEHLER[m]) ? ABR_HAUPTZAEHLER[m] : SUMME;
     return {
-      zaehler: (ABR_STANDARD_ZAEHLER[m] || []).filter((n) => namen.includes(n)),
-      start, ende, empfaenger: '', voraus: '',
-      perioden: [{von: start, bis: ende, preis: zahlTxt(preis, 4), grund: zahlTxt(grund, 2)}]
+      v: 2, zaehler: auswahl, haupt, start, ende, voraus: '', modus: med.hkv ? 'tarif' : 'tarif',
+      anteilGrund: String(ABR_GRUNDKOSTEN_ANTEIL[m] != null ? ABR_GRUNDKOSTEN_ANTEIL[m] : 50),
+      perioden: [{von: start, bis: ende, preis: zahlTxt(preis, 4), grund: zahlTxt(grund, 2)}],
+      hkv: {kosten: '', verbrauchsanteil: '70', flaecheMieter: '', flaecheGesamt: '', gesamtVerbrauch: ''}
     };
   };
+  const zustand = (m, zaehler) => {
+    let st = lies(keyMedium(m));
+    if (!st || st.v !== 2) st = vorschlag(m, zaehler);
+    st.zaehler = st.zaehler.filter((n) => zaehler.some((x) => x.name === n));
+    if (st.haupt !== SUMME && !zaehler.some((x) => x.name === st.haupt)) st.haupt = SUMME;
+    return st;
+  };
 
+  /* ---------- Berechnung ---------- */
   const rechnen = (m, st, zaehler) => {
     const med = MEDIEN[m];
     const fehler = [], hinweise = [];
-    if (!st.start || !st.ende || st.ende < st.start) fehler.push('Bitte einen gültigen Abrechnungszeitraum wählen.');
-    const per = st.perioden.slice().sort((a, b) => (a.von || '').localeCompare(b.von || ''));
-    if (!fehler.length) {
+    if (!st.start || !st.ende || st.ende < st.start) return {fehler: ['Bitte einen gültigen Abrechnungszeitraum wählen.']};
+    const tS = tag0(st.start), tE = tag0(plusTage(st.ende, 1));
+    if (tE - tS > 366 * T) fehler.push('Der Abrechnungszeitraum darf höchstens 12 Monate umfassen (§ 556 Abs. 3 BGB).');
+    const gewaehlt = zaehler.filter((z) => st.zaehler.includes(z.name));
+    if (!gewaehlt.length) fehler.push('Bitte mindestens einen Zähler der Mietwohnung wählen.');
+    const hkv = med.hkv && st.modus === 'hkv';
+    const per = hkv ? [{von: st.start, bis: st.ende, preis: '0', grund: '0'}] : st.perioden.slice().sort((a, b) => (a.von || '').localeCompare(b.von || ''));
+    if (!hkv) {
       if (per[0].von !== st.start) fehler.push('Der erste Tarifzeitraum muss am ' + datS(st.start) + ' beginnen.');
       if (per[per.length - 1].bis !== st.ende) fehler.push('Der letzte Tarifzeitraum muss am ' + datS(st.ende) + ' enden.');
       for (let i = 0; i < per.length; i++) {
@@ -99,193 +147,356 @@ const ABR_GRUNDPREIS_ANTEIL_MIETER = 0.5; // Vorschlag Grundgebühr Strom = Ante
         if (i && per[i].von !== plusTage(per[i - 1].bis, 1)) fehler.push('Tarifzeiträume ' + i + ' und ' + (i + 1) + ' schließen nicht lückenlos aneinander an.');
       }
     }
-    const gewaehlt = zaehler.filter((z) => st.zaehler.includes(z.name));
-    if (!gewaehlt.length) fehler.push('Bitte mindestens einen Zähler wählen.');
+    const gesamtZaehler = st.haupt === SUMME ? zaehler : zaehler.filter((z) => z.name === st.haupt);
     if (fehler.length) return {fehler};
-    const tS = tag0(st.start), tE = tag0(plusTage(st.ende, 1));
-    for (const z of gewaehlt) {
-      const p = z.punkte;
-      if (wert(p, tS) == null || wert(p, tE) == null) {
-        fehler.push(z.name + ': Ablesungen reichen nur von ' + dat(p[0][0]) + ' bis ' + dat(p[p.length - 1][0]) + '. Der Abrechnungszeitraum muss darin liegen – für den Stichtag bitte am Anfangs- bzw. Endtag ablesen.');
+
+    const stand = (z, t) => {
+      const w = wert(z.punkte, t);
+      if (!w) return null;
+      const segs = z.segmente && z.segmente.length ? z.segmente : [{versatz: 0, name: z.name, von: -Infinity, bis: Infinity}];
+      let seg = segs.find((x) => x.von - T <= t && t <= x.bis + T);
+      if (!seg) seg = t < segs[0].von ? segs[0] : t > segs[segs.length - 1].bis ? segs[segs.length - 1] : (segs.find((x) => x.von > t) || segs[segs.length - 1]);
+      return Object.assign({}, w, {roh: (w.v - seg.versatz) * z.mengenFaktor, zaehler: seg.name});
+    };
+    const mengeZ = (z, a, b) => { const x = wert(z.punkte, a), y = wert(z.punkte, b); return x && y ? (y.v - x.v) * z.mengenFaktor : null; };
+    for (const z of gewaehlt.concat(gesamtZaehler)) {
+      if (z.punkte.length < 2) { fehler.push(z.name + ': zu wenige Ablesungen.'); continue; }
+      for (const t of [tS, tE]) {
+        const w = wert(z.punkte, t);
+        if (w && w.art === 'hochgerechnet' && w.tage > 60 && gewaehlt.includes(z)) hinweise.push(z.name + ': Stand am ' + dat(t) + ' über ' + w.tage + ' Tage hochgerechnet – möglichst ablesen.');
       }
       for (let i = 1; i < (z.segmente || []).length; i++) {
         const a = z.segmente[i - 1], b = z.segmente[i];
-        const lueckeImZeitraum = Math.min(b.von, tE) - Math.max(a.bis, tS);
-        if (lueckeImZeitraum > T) hinweise.push(z.name + ': Zählerwechsel im Zeitraum (' + a.name + ' bis ' + dat(a.bis) + ', ' + b.name + ' ab ' + dat(b.von) + '). Verbrauch zwischen diesen beiden Ablesungen ist nicht erfasst.');
+        if (Math.min(b.von, tE) - Math.max(a.bis, tS) > T) hinweise.push(z.name + ': Zählerwechsel im Zeitraum (' + a.name + ' bis ' + dat(a.bis) + ', ' + b.name + ' ab ' + dat(b.von) + '). Verbrauch zwischen diesen Ablesungen ist nicht erfasst.');
       }
     }
     if (fehler.length) return {fehler};
-    const stand = (z, t) => {
-      const segs = z.segmente && z.segmente.length ? z.segmente : [{versatz: 0, name: z.name, von: -Infinity, bis: Infinity}];
-      let seg = segs.find((x) => x.von - T <= t && t <= x.bis + T);
-      if (!seg) seg = segs.find((x) => x.von > t) || segs[segs.length - 1];
-      const v = wert(z.punkte, t);
-      const roh = v - seg.versatz;
-      const vor = z.punkte.filter((q) => q[0] <= t).pop(), nach = z.punkte.find((q) => q[0] >= t);
-      const exakt = !!((vor && Math.abs(vor[0] - t) < T) || (nach && Math.abs(nach[0] - t) < T));
-      return {roh: roh * z.mengenFaktor, zaehler: seg.name, exakt, vor: vor ? vor[0] : null, nach: nach ? nach[0] : null};
-    };
+    const uniq = (arr) => arr.filter((x, i) => arr.indexOf(x) === i);
+    hinweise.splice(0, hinweise.length, ...uniq(hinweise));
+
+    const anteilGrund = Math.min(100, Math.max(0, zahl(st.anteilGrund))) / 100;
     const zeilen = [];
-    let summeMenge = 0, summeArbeit = 0, summeGrund = 0;
     for (const pr of per) {
       const a = tag0(pr.von), b = tag0(plusTage(pr.bis, 1));
       const tage = Math.round((b - a) / T);
-      const proZaehler = gewaehlt.map((z) => ({name: z.name, menge: (wert(z.punkte, b) - wert(z.punkte, a)) * z.mengenFaktor, anfang: stand(z, a), ende: stand(z, b)}));
-      const mg = proZaehler.reduce((s, x) => s + x.menge, 0);
+      const mMieter = gewaehlt.reduce((s, z) => s + mengeZ(z, a, b), 0);
+      const mGesamt = gesamtZaehler.reduce((s, z) => s + mengeZ(z, a, b), 0);
       const preis = zahl(pr.preis) * med.faktorPreis;
       const grundMonat = zahl(pr.grund);
-      const arbeit = mg * preis, grund = grundMonat * 12 / 365 * tage;
-      summeMenge += mg; summeArbeit += arbeit; summeGrund += grund;
-      zeilen.push({von: pr.von, bis: pr.bis, tage, proZaehler, menge: mg, preisTxt: pr.preis, grundMonat, arbeit, grund});
+      const arbeitGesamt = mGesamt * preis, grundGesamt = grundMonat * 12 / 365 * tage;
+      const quote = mGesamt > 0 ? mMieter / mGesamt : 0;
+      zeilen.push({von: pr.von, bis: pr.bis, tage, mMieter, mGesamt, preis, preisTxt: pr.preis, grundMonat, arbeitGesamt, grundGesamt,
+        quote, arbeitMieter: arbeitGesamt * quote, grundMieter: grundGesamt * anteilGrund});
     }
-    const gesamt = Math.round((summeArbeit + summeGrund) * 100) / 100;
+    const sum = (k) => zeilen.reduce((s, z) => s + z[k], 0);
+    const mMieter = sum('mMieter'), mGesamt = sum('mGesamt');
+    if (mMieter > mGesamt + 1e-6) hinweise.push('Der Verbrauch der Mietwohnung ist größer als der Gesamtverbrauch – Auswahl des Gesamtzählers prüfen.');
+    let anteil, hkvDaten = null;
+    if (hkv) {
+      const K = zahl(st.hkv.kosten), v = zahl(st.hkv.verbrauchsanteil) / 100;
+      const fM = zahl(st.hkv.flaecheMieter), fG = zahl(st.hkv.flaecheGesamt);
+      const mG = zahl(st.hkv.gesamtVerbrauch) || mGesamt;
+      if (!K) fehler.push('Bitte die Gesamtkosten für ' + med.titel + ' im Abrechnungszeitraum eintragen.');
+      if (v < 0.5 || v > 0.7) fehler.push('Verbrauchsanteil nach Heizkostenverordnung: 50 bis 70 % (§§ 7, 8 HeizkostenV).');
+      if (!fM || !fG || fM > fG) fehler.push('Bitte Wohnfläche der Mietwohnung und Gesamtwohnfläche angeben.');
+      if (!mG) fehler.push('Gesamtverbrauch ist 0 – bitte prüfen oder eintragen.');
+      if (fehler.length) return {fehler};
+      const verbr = K * v * (mMieter / mG), flaeche = K * (1 - v) * (fM / fG);
+      hkvDaten = {K, v, fM, fG, mG, verbr, flaeche};
+      anteil = verbr + flaeche;
+    } else {
+      anteil = sum('arbeitMieter') + sum('grundMieter');
+    }
+    anteil = Math.round(anteil * 100) / 100;
     const voraus = zahl(st.voraus);
-    return {zeilen, gewaehlt, summeMenge, summeArbeit, summeGrund, gesamt, voraus, saldo: Math.round((gesamt - voraus) * 100) / 100, hinweise, med};
+    const staende = gewaehlt.concat(gesamtZaehler.filter((z) => !gewaehlt.includes(z))).map((z) => ({name: z.name, mieter: gewaehlt.includes(z), anfang: stand(z, tS), ende: stand(z, tE), menge: mengeZ(z, tS, tE), faktor: z.mengenFaktor}));
+    return {med, m, st, zeilen, gewaehlt, gesamtZaehler, mMieter, mGesamt, anteilGrund, hkv: hkvDaten, anteil, voraus, saldo: Math.round((anteil - voraus) * 100) / 100,
+      arbeitGesamt: sum('arbeitGesamt'), grundGesamt: sum('grundGesamt'), arbeitMieter: sum('arbeitMieter'), grundMieter: sum('grundMieter'), staende, hinweise};
   };
 
-  const ergebnisZeichnen = (box, m, st, zaehler) => {
-    const r = rechnen(m, st, zaehler);
-    const out = box.querySelector('.abr-ergebnis');
-    out.replaceChildren();
-    if (r.fehler) { for (const t of r.fehler) out.append(mk('p', 'abr-fehler', t)); return; }
-    const med = r.med;
-    out.append(mk('h3', 'abr-druck-titel', 'Verbrauchsabrechnung ' + med.titel + (st.empfaenger ? ' – ' + st.empfaenger : '')));
-    out.append(mk('p', 'abr-meta', 'Abrechnungszeitraum ' + datS(st.start) + ' – ' + datS(st.ende) + ' · Zähler: ' + r.gewaehlt.map((z) => z.name).join(', ')));
-    const tab = mk('table', 'ewh-table abr-tab');
-    const kopf = mk('tr');
-    kopf.append(mk('th', '', 'Zeitraum / Tarif'), mk('th', 'ewh-num', 'Verbrauch'), mk('th', 'ewh-num', 'Betrag'));
-    const thead = mk('thead'); thead.append(kopf); tab.append(thead);
+  /* ---------- Tabellen (Bildschirm + Brief) ---------- */
+  const tabelle = (kopf, zeilen, cls) => {
+    const t = mk('table', 'ewh-table abr-tab' + (cls ? ' ' + cls : ''));
+    const h = mk('tr'); kopf.forEach(([txt, num]) => h.append(mk('th', num ? 'ewh-num' : '', txt)));
+    const th = mk('thead'); th.append(h); t.append(th);
     const tb = mk('tbody');
-    for (const z of r.zeilen) {
-      const tr = mk('tr');
-      const c = mk('td');
-      c.append(mk('div', 'abr-z', datS(z.von) + ' – ' + datS(z.bis)),
-        mk('div', 'abr-d', z.tage + ' Tage · ' + (z.preisTxt || '0') + ' ' + med.preisEinheit + ' = ' + eur(z.arbeit)),
-        mk('div', 'abr-d', 'Grundgebühr ' + f2(z.grundMonat) + ' €/Monat anteilig = ' + eur(z.grund)));
-      tr.append(c, mk('td', 'ewh-num', menge(z.menge, med.einheit)), mk('td', 'ewh-num', eur(z.arbeit + z.grund)));
+    for (const z of zeilen) {
+      const tr = mk('tr', z.cls || '');
+      z.zellen.forEach((c, i) => { const td = mk('td', kopf[i] && kopf[i][1] ? 'ewh-num' : ''); if (c instanceof Node) td.append(c); else td.textContent = c; tr.append(td); });
       tb.append(tr);
     }
-    const summe = mk('tr', 'ewh-summe');
-    const sc = mk('td'); sc.append(mk('div', '', 'Gesamt'), mk('div', 'abr-d', 'Arbeit ' + eur(r.summeArbeit) + ' + Grund ' + eur(r.summeGrund)));
-    summe.append(sc, mk('td', 'ewh-num', menge(r.summeMenge, med.einheit)), mk('td', 'ewh-num', eur(r.gesamt)));
-    tb.append(summe);
-    if (r.voraus) {
-      const v = mk('tr'); v.append(mk('td', '', 'abzüglich Vorauszahlungen'), mk('td'), mk('td', 'ewh-num', '− ' + eur(r.voraus))); tb.append(v);
-    }
-    const sz = mk('tr', 'ewh-saldozeile');
-    sz.append(mk('td', '', r.voraus ? (r.saldo >= 0 ? 'Nachzahlung Mieter' : 'Guthaben Mieter') : 'Zu zahlen'), mk('td'), mk('td', 'ewh-num', eur(Math.abs(r.saldo))));
-    tb.append(sz);
-    tab.append(tb);
-    const wrap = mk('div', 'ewh-tablewrap'); wrap.append(tab); out.append(wrap);
+    t.append(tb);
+    const w = mk('div', 'ewh-tablewrap'); w.append(t); return w;
+  };
+  const artTxt = (w) => !w ? '–' : w.art === 'abgelesen' ? 'abgelesen' : w.art === 'interpoliert' ? 'interpoliert' : 'geschätzt';
+  const standZelle = (s, x) => { const d = mk('span'); d.append((s.faktor === 1 ? f1(x.roh) : f3(x.roh)) + ' '); d.append(mk('span', 'abr-d', artTxt(x) + (s.anfang.zaehler !== s.ende.zaehler ? ' · ' + x.zaehler : ''))); return d; };
 
-    // Zählerstände
-    out.append(mk('h4', '', 'Zählerstände'));
-    const zt = mk('table', 'ewh-table abr-tab');
-    const zk = mk('tr'); for (const h of ['Zähler', 'Anfang ' + datS(st.start), 'Ende ' + datS(st.ende), 'Verbrauch']) zk.append(mk('th', /Stand|Verbrauch/.test(h) ? 'ewh-num' : '', h));
-    const zh = mk('thead'); zh.append(zk); zt.append(zh);
-    const zb = mk('tbody');
-    let geschaetzt = false;
-    for (const z of r.gewaehlt) {
-      const a = r.zeilen[0].proZaehler.find((x) => x.name === z.name).anfang;
-      const e = r.zeilen[r.zeilen.length - 1].proZaehler.find((x) => x.name === z.name).ende;
-      const mg = r.zeilen.reduce((sum, zl) => sum + zl.proZaehler.find((x) => x.name === z.name).menge, 0);
-      geschaetzt = geschaetzt || !a.exakt || !e.exakt;
-      const tr = mk('tr');
-      const wechsel = a.zaehler !== e.zaehler;
-      const zelle = (x) => { const td = mk('td', 'ewh-num', (z.mengenFaktor === 1 ? f1(x.roh) : f3(x.roh)) + (x.exakt ? '' : ' *')); if (wechsel) td.append(mk('div', 'abr-d', x.zaehler)); return td; };
-      tr.append(mk('td', '', z.name), zelle(a), zelle(e), mk('td', 'ewh-num', menge(mg, med.einheit)));
-      zb.append(tr);
+  const abschnitt = (r, nr, brief) => {
+    const med = r.med, st = r.st;
+    const box = mk('section', 'abr-abschnitt');
+    box.append(mk(brief ? 'h3' : 'h4', '', (nr ? nr + '. ' : '') + med.titel));
+    box.append(mk('p', 'abr-meta', 'Abrechnungszeitraum ' + datS(st.start) + ' – ' + datS(st.ende) + ' · Zähler Mietwohnung: ' + r.gewaehlt.map((z) => z.name).join(', ')));
+    if (r.hkv) {
+      const h = r.hkv;
+      box.append(mk('p', 'abr-sub', 'a) Gesamtkosten des Gebäudes'));
+      box.append(tabelle([['Kostenart'], ['Betrag', 1]], [
+        {zellen: ['Kosten ' + med.titel + ' im Abrechnungszeitraum', eur(h.K)]},
+        {zellen: ['davon ' + f1(h.v * 100) + ' % verbrauchsabhängig', eur(h.K * h.v)]},
+        {zellen: ['davon ' + f1((1 - h.v) * 100) + ' % nach Wohnfläche (Grundkosten)', eur(h.K * (1 - h.v))]}
+      ]));
+      box.append(mk('p', 'abr-sub', 'b) Verteilerschlüssel und Ihr Anteil'));
+      box.append(tabelle([['Umlage'], ['Gesamt', 1], ['Ihr Anteil', 1], ['Betrag', 1]], [
+        {zellen: ['Verbrauch (Zähler)', menge(h.mG, med.einheit), menge(r.mMieter, med.einheit), eur(h.verbr)]},
+        {zellen: ['Wohnfläche', f2(h.fG) + ' m²', f2(h.fM) + ' m²', eur(h.flaeche)]},
+        {cls: 'ewh-summe', zellen: ['Ihr Kostenanteil', '', '', eur(r.anteil)]}
+      ]));
+    } else {
+      box.append(mk('p', 'abr-sub', 'a) Gesamtkosten des Gebäudes (' + (st.haupt === SUMME ? 'Summe aller Zähler' : 'Zähler ' + st.haupt) + ')'));
+      box.append(tabelle([['Zeitraum / Tarif'], ['Verbrauch', 1], ['Kosten', 1]], r.zeilen.map((z) => {
+        const c = mk('div'); c.append(mk('div', '', datS(z.von) + ' – ' + datS(z.bis) + ' (' + z.tage + ' Tage)'),
+          mk('div', 'abr-d', 'Arbeitspreis ' + (z.preisTxt || '0') + ' ' + med.preisEinheit + ' = ' + eur(z.arbeitGesamt) + ' · Grundpreis ' + f2(z.grundMonat) + ' €/Monat = ' + eur(z.grundGesamt)));
+        return {zellen: [c, menge(z.mGesamt, med.einheit), eur(z.arbeitGesamt + z.grundGesamt)]};
+      }).concat([{cls: 'ewh-summe', zellen: ['Gesamtkosten', menge(r.mGesamt, med.einheit), eur(r.arbeitGesamt + r.grundGesamt)]}])));
+      box.append(mk('p', 'abr-sub', 'b) Verteilerschlüssel und Ihr Anteil'));
+      box.append(mk('p', 'abr-d', 'Arbeitskosten nach gemessenem Verbrauch der Mietwohnung im Verhältnis zum Gesamtverbrauch; Grundkosten (Grund-/Zählerpreis) zu einem festen Anteil von ' + f1(r.anteilGrund * 100) + ' %. Grundpreise anteilig nach Tagen (Monatsbetrag × 12 ÷ 365).'));
+      box.append(tabelle([['Kostenart'], ['Schlüssel', 1], ['Ihr Anteil', 1]], [
+        {zellen: ['Arbeitskosten (' + eur(r.arbeitGesamt) + ')', menge(r.mMieter, med.einheit) + ' von ' + menge(r.mGesamt, med.einheit), eur(r.arbeitMieter)]},
+        {zellen: ['Grundkosten (' + eur(r.grundGesamt) + ')', f1(r.anteilGrund * 100) + ' %', eur(r.grundMieter)]},
+        {cls: 'ewh-summe', zellen: ['Ihr Kostenanteil', '', eur(r.anteil)]}
+      ]));
     }
-    zt.append(zb);
-    const zw = mk('div', 'ewh-tablewrap'); zw.append(zt); out.append(zw);
-    const fuss = mk('div', 'abr-fuss');
-    if (r.gewaehlt.some((z) => z.segmente && z.segmente.length > 1)) fuss.append(mk('p', '', 'Bei Zählerwechsel: Verbrauch = alter Zähler bis zum Ausbau + neuer Zähler ab Einbau.'));
-    if (geschaetzt) fuss.append(mk('p', '', '* Stand zum Stichtag rechnerisch ermittelt (linear zwischen den Ablesungen davor und danach).'));
-    fuss.append(mk('p', '', 'Grundgebühr anteilig nach Tagen (Monatsbetrag × 12 ÷ 365 × Tage). Preise brutto.'));
-    for (const h of r.hinweise) fuss.append(mk('p', 'abr-warn', h));
-    out.append(fuss);
+    box.append(tabelle([['Abrechnung'], ['Betrag', 1]], [
+      {zellen: ['Ihr Kostenanteil', eur(r.anteil)]},
+      {zellen: ['abzüglich Ihrer Vorauszahlungen', '− ' + eur(r.voraus)]},
+      {cls: 'ewh-saldozeile', zellen: [r.saldo >= 0 ? 'Nachzahlung' : 'Guthaben', eur(Math.abs(r.saldo))]}
+    ]));
+    box.append(mk('p', 'abr-sub', (r.hkv ? 'c' : 'c') + ') Zählerstände'));
+    box.append(tabelle([['Zähler'], ['Anfang ' + datS(st.start), 1], ['Ende ' + datS(st.ende), 1], ['Verbrauch', 1]],
+      r.staende.map((s) => ({zellen: [s.name + (s.mieter ? '' : ' (Gesamt)'), standZelle(s, s.anfang), standZelle(s, s.ende), menge(s.menge, med.einheit)]}))));
+    const noten = [];
+    const alle = r.staende.flatMap((s) => [s.anfang, s.ende]);
+    if (alle.some((w) => w.art === 'interpoliert')) noten.push('„interpoliert“: Stand zum Stichtag linear aus den Ablesungen davor und danach berechnet.');
+    if (alle.some((w) => w.art === 'geschätzt' || w.art === 'hochgerechnet')) noten.push('„geschätzt“: Für den Stichtag lag keine Ablesung vor; der Stand wurde aus dem durchschnittlichen Tagesverbrauch der vorangegangenen bzw. folgenden mindestens ' + ABR_SCHAETZ_BASIS_TAGE + ' Tage hochgerechnet.');
+    if (r.gewaehlt.some((z) => z.segmente && z.segmente.length > 1)) noten.push('Bei Zählerwechsel: Verbrauch = alter Zähler bis Ausbau + neuer Zähler ab Einbau.');
+    noten.push('Alle Beträge brutto (inkl. gesetzlicher Umsatzsteuer).');
+    for (const n of noten) box.append(mk('p', 'abr-d', n));
+    if (!brief) for (const h of r.hinweise) box.append(mk('p', 'abr-warn', h));
+    return box;
+  };
+
+  /* ---------- Brief für den PDF-Export ---------- */
+  const brief = () => {
+    const ergebnisse = [];
+    const probleme = [];
+    for (const m of REIHENFOLGE.filter((x) => stamm.medien.includes(x))) {
+      const zaehler = zaehlerFuer(m);
+      if (!zaehler.length) { probleme.push(MEDIEN[m].titel + ': kein Zähler vorhanden.'); continue; }
+      const r = rechnen(m, zustand(m, zaehler), zaehler);
+      if (r.fehler) probleme.push(MEDIEN[m].titel + ': ' + r.fehler.join(' ')); else ergebnisse.push(r);
+    }
+    const fehlend = [];
+    if (!stamm.vermieter.trim()) fehlend.push('Name Vermieter');
+    if (!stamm.vermieterAnschrift.trim()) fehlend.push('Anschrift Vermieter');
+    if (!stamm.mieter.trim()) fehlend.push('Name Mieter');
+    if (!stamm.mieterAnschrift.trim()) fehlend.push('Anschrift Mieter');
+    if (!stamm.objekt.trim()) fehlend.push('Mietobjekt');
+    if (fehlend.length) probleme.push('Bitte ausfüllen: ' + fehlend.join(', ') + '.');
+    if (!ergebnisse.length && !probleme.length) probleme.push('Bitte mindestens ein Medium für die Abrechnung auswählen.');
+    if (probleme.length) return {probleme};
+
+    const b = mk('div', 'abr-brief');
+    const datum = stamm.datum || iso(new Date());
+    const absZeile = mk('div', 'abr-absender-zeile', [stamm.vermieter, stamm.vermieterAnschrift.replace(/\n+/g, ', ')].filter(Boolean).join(' · '));
+    const kopf = mk('div', 'abr-briefkopf');
+    const an = mk('div', 'abr-anschrift'); an.append(absZeile, mk('div', 'abr-adr', stamm.mieter + '\n' + stamm.mieterAnschrift));
+    const rechts = mk('div', 'abr-rechts'); rechts.append(mk('div', 'abr-adr', stamm.vermieter + '\n' + stamm.vermieterAnschrift), mk('div', 'abr-datum', (stamm.ort ? stamm.ort + ', ' : '') + datS(datum)));
+    kopf.append(an, rechts);
+    b.append(kopf);
+    const vonMin = ergebnisse.map((r) => r.st.start).sort()[0], bisMax = ergebnisse.map((r) => r.st.ende).sort().pop();
+    b.append(mk('h2', 'abr-betreff', 'Verbrauchskostenabrechnung für den Zeitraum ' + datS(vonMin) + ' bis ' + datS(bisMax)));
+    b.append(mk('p', 'abr-objekt', 'Mietobjekt: ' + stamm.objekt));
+    b.append(mk('p', '', 'Guten Tag ' + stamm.mieter.trim() + ','));
+    b.append(mk('p', '', 'hiermit rechne ich die Verbrauchskosten (' + ergebnisse.map((r) => r.med.titel).join(', ') + ') für den oben genannten Zeitraum ab. Die Gesamtkosten, der jeweilige Verteilerschlüssel, die Berechnung Ihres Anteils und der Abzug Ihrer Vorauszahlungen sind nachfolgend aufgeführt.'));
+    ergebnisse.forEach((r, i) => b.append(abschnitt(r, i + 1, true)));
+
+    const gesamt = Math.round(ergebnisse.reduce((s, r) => s + r.saldo, 0) * 100) / 100;
+    const zus = mk('section', 'abr-abschnitt');
+    zus.append(mk('h3', '', (ergebnisse.length + 1) + '. Zusammenfassung'));
+    zus.append(tabelle([['Position'], ['Kostenanteil', 1], ['Vorauszahlungen', 1], ['Saldo', 1]],
+      ergebnisse.map((r) => ({zellen: [r.med.titel, eur(r.anteil), eur(r.voraus), (r.saldo >= 0 ? '' : '− ') + eur(Math.abs(r.saldo))]}))
+        .concat([{cls: 'ewh-saldozeile', zellen: [gesamt >= 0 ? 'Nachzahlung gesamt' : 'Guthaben gesamt', eur(ergebnisse.reduce((s, r) => s + r.anteil, 0)), eur(ergebnisse.reduce((s, r) => s + r.voraus, 0)), eur(Math.abs(gesamt))]}])));
+    b.append(zus);
+    const frist = plusTage(datum, Math.max(0, Math.round(zahl(stamm.ziel))) || 30);
+    if (gesamt > 0) b.append(mk('p', '', 'Bitte überweisen Sie den Nachzahlungsbetrag von ' + eur(gesamt) + ' bis zum ' + datS(frist) + (stamm.iban.trim() ? ' auf folgendes Konto: ' + stamm.iban.trim() : '') + '.'));
+    else if (gesamt < 0) b.append(mk('p', '', 'Das Guthaben von ' + eur(-gesamt) + ' erstatte ich Ihnen bis zum ' + datS(frist) + '.'));
+    else b.append(mk('p', '', 'Ihre Vorauszahlungen decken die Kosten genau; es ergibt sich keine Nachzahlung.'));
+    b.append(mk('p', '', 'Die Abrechnungsunterlagen (Rechnungen der Versorger und Ableseprotokolle) können Sie nach vorheriger Terminvereinbarung bei mir einsehen. Einwendungen gegen diese Abrechnung teilen Sie mir bitte spätestens bis zum Ablauf des zwölften Monats nach Zugang mit (§ 556 Abs. 3 Satz 5 BGB).'));
+    b.append(mk('p', '', 'Mit freundlichen Grüßen'));
+    b.append(mk('div', 'abr-unterschrift', stamm.vermieter));
+    return {brief: b, ergebnisse};
+  };
+
+  /* ---------- Stammdaten + Export ---------- */
+  const feld = (label, typ, wert, onch, cls) => {
+    const l = mk('label', 'abr-in' + (cls ? ' ' + cls : ''));
+    l.append(mk('span', '', label));
+    const i = typ === 'textarea' ? mk('textarea') : mk('input');
+    if (typ !== 'textarea') i.type = typ === 'zahl' ? 'text' : typ;
+    if (typ === 'zahl') i.inputMode = 'decimal';
+    if (typ === 'textarea') i.rows = 3;
+    i.value = wert || '';
+    i.addEventListener('change', () => onch(i.value, i));
+    l.append(i); return l;
+  };
+  dash.draw('abr-stamm', (box) => {
+    const sig = dash.data('reihen').status;
+    if (box._sig === sig) return; box._sig = sig;
+    box.replaceChildren();
+    const d = mk('details', 'abr-feld abr-stamm'); d.open = !stamm.vermieter;
+    d.append(mk('summary', '', 'Vermieter, Mieter & PDF-Export'));
+    const g = mk('div', 'abr-reihe');
+    g.append(
+      feld('Vermieter (Name)', 'text', stamm.vermieter, (v) => { stamm.vermieter = v; merkeStamm(); }),
+      feld('Anschrift Vermieter', 'textarea', stamm.vermieterAnschrift, (v) => { stamm.vermieterAnschrift = v; merkeStamm(); }, 'abr-breit'),
+      feld('Mieter (Name)', 'text', stamm.mieter, (v) => { stamm.mieter = v; merkeStamm(); }),
+      feld('Anschrift Mieter', 'textarea', stamm.mieterAnschrift, (v) => { stamm.mieterAnschrift = v; merkeStamm(); }, 'abr-breit'),
+      feld('Mietobjekt (Anschrift, Lage der Wohnung)', 'text', stamm.objekt, (v) => { stamm.objekt = v; merkeStamm(); }, 'abr-breit'),
+      feld('Bankverbindung (IBAN)', 'text', stamm.iban, (v) => { stamm.iban = v; merkeStamm(); }, 'abr-breit'),
+      feld('Zahlungsziel (Tage)', 'zahl', stamm.ziel, (v) => { stamm.ziel = v; merkeStamm(); }),
+      feld('Ort', 'text', stamm.ort, (v) => { stamm.ort = v; merkeStamm(); }),
+      feld('Datum der Abrechnung', 'date', stamm.datum, (v) => { stamm.datum = v; merkeStamm(); })
+    );
+    d.append(g);
+    const med = mk('div', 'abr-reihe'); med.append(mk('span', 'abr-d', 'In die Abrechnung aufnehmen:'));
+    for (const m of REIHENFOLGE) {
+      const l = mk('label', 'abr-check'); const c = mk('input'); c.type = 'checkbox'; c.checked = stamm.medien.includes(m);
+      c.addEventListener('change', () => { stamm.medien = REIHENFOLGE.filter((x) => x === m ? c.checked : stamm.medien.includes(x)); merkeStamm(); });
+      l.append(c, ' ' + MEDIEN[m].titel); med.append(l);
+    }
+    d.append(med);
+    const meld = mk('div', 'abr-meldung');
+    const knopf = mk('button', 'abr-druck', 'PDF erstellen (Drucken → „Als PDF speichern“)'); knopf.type = 'button';
+    knopf.addEventListener('click', () => {
+      const r = brief();
+      meld.replaceChildren();
+      if (r.probleme) { r.probleme.forEach((p) => meld.append(mk('p', 'abr-fehler', p))); return; }
+      const frist = (x) => plusMonate(x.st.ende, 12);
+      const heute = stamm.datum || iso(new Date());
+      r.ergebnisse.forEach((x) => { if (heute > frist(x)) meld.append(mk('p', 'abr-warn', x.med.titel + ': Abrechnungsfrist (12 Monate nach Ende des Zeitraums, § 556 Abs. 3 BGB) ist abgelaufen – eine Nachzahlung kann nicht mehr verlangt werden, ein Guthaben ist trotzdem auszuzahlen.')); });
+      let ziel = document.getElementById('abr-druckbereich');
+      if (!ziel) { ziel = mk('div'); ziel.id = 'abr-druckbereich'; document.body.append(ziel); }
+      ziel.replaceChildren(r.brief);
+      document.body.classList.add('druck-abrechnung');
+      const alt = document.title;
+      document.title = 'Abrechnung ' + (stamm.mieter || 'Mietwohnung') + ' ' + r.ergebnisse.map((x) => x.st.start.slice(0, 4)).filter((y, i, a) => a.indexOf(y) === i).join('-');
+      const zurueck = () => { document.body.classList.remove('druck-abrechnung'); document.title = alt; window.removeEventListener('afterprint', zurueck); };
+      window.addEventListener('afterprint', zurueck);
+      setTimeout(() => window.print(), 80);
+    });
+    d.append(knopf, meld);
+    d.append(mk('p', 'abr-d', 'Hinweis: Die Abrechnung enthält die formalen Mindestangaben (Gesamtkosten, Verteilerschlüssel, Berechnung des Anteils, Abzug der Vorauszahlungen). Ob die Umlage zulässig ist, richtet sich nach Ihrem Mietvertrag – keine Rechtsberatung.'));
+    box.append(d);
+  });
+
+  /* ---------- Formular je Medium ---------- */
+  const ergebnisZeichnen = (box, m, st, zaehler) => {
+    const out = box.querySelector('.abr-ergebnis');
+    out.replaceChildren();
+    const r = rechnen(m, st, zaehler);
+    if (r.fehler) { for (const t of r.fehler) out.append(mk('p', 'abr-fehler', t)); return; }
+    out.append(mk('h3', '', 'Vorschau'));
+    out.append(abschnitt(r, 0, false));
   };
 
   const formular = (box, m) => {
-    const z = dash.data('reihen'), t = dash.data('tarife');
-    const zaehler = (z.status === 'ok' ? z.data : []).filter((x) => !VIRTUELL.includes(x.id) && MEDIEN[m].passt(x));
+    const med = MEDIEN[m];
+    const zaehler = zaehlerFuer(m);
     box.replaceChildren();
-    if (z.status !== 'ok') { box.append(mk('p', 'ewh-empty', 'Bitte zuerst Haus.json laden.')); return; }
+    if (dash.data('reihen').status !== 'ok') { box.append(mk('p', 'ewh-empty', 'Bitte zuerst Haus.json laden.')); return; }
     if (!zaehler.length) {
-      box.append(mk('p', 'ewh-empty', 'Für ' + MEDIEN[m].titel + ' gibt es in EWH+ noch keinen passenden Zähler. Lege dort einen Zähler an (z. B. Wärmemengenzähler der Mietwohnung) und lade die Datei neu.'));
+      box.append(mk('p', 'ewh-empty', 'Für ' + med.titel + ' gibt es in EWH+ noch keinen passenden Zähler. Lege dort einen Zähler an (z. B. Wärmemengenzähler der Mietwohnung) und lade die Datei neu.'));
       return;
     }
-    let st = laden(m) || vorschlag(m, zaehler, t.status === 'ok' ? t.data : []);
-    st.zaehler = st.zaehler.filter((n) => zaehler.some((x) => x.name === n));
-    const merke = () => { speichern(m, st); ergebnisZeichnen(box, m, st, zaehler); };
-
+    let st = zustand(m, zaehler);
+    const merke = () => { schreib(keyMedium(m), st); ergebnisZeichnen(box, m, st, zaehler); };
+    const neu = () => { schreib(keyMedium(m), st); formular(box, m); };
     const form = mk('div', 'abr-form');
-    // Zähler
-    const fz = mk('fieldset', 'abr-feld'); fz.append(mk('legend', '', 'Zähler'));
+
+    const fz = mk('fieldset', 'abr-feld'); fz.append(mk('legend', '', 'Zähler der Mietwohnung'));
     for (const x of zaehler) {
       const l = mk('label', 'abr-check'); const c = mk('input'); c.type = 'checkbox'; c.checked = st.zaehler.includes(x.name);
       c.addEventListener('change', () => { st.zaehler = zaehler.filter((y) => y === x ? c.checked : st.zaehler.includes(y.name)).map((y) => y.name); merke(); });
       l.append(c, ' ' + x.name + (x.untertitel ? ' · ' + x.untertitel : '')); fz.append(l);
     }
+    const hl = mk('label', 'abr-in'); hl.append(mk('span', '', 'Gesamtverbrauch des Gebäudes aus'));
+    const hs = mk('select'); hs.append(new Option('Summe aller ' + med.titel + '-Zähler', SUMME), ...zaehler.map((x) => new Option(x.name, x.name)));
+    hs.value = st.haupt; hs.addEventListener('change', () => { st.haupt = hs.value; merke(); }); hl.append(hs); fz.append(hl);
     form.append(fz);
-    // Zeitraum + Empfänger
-    const fzr = mk('fieldset', 'abr-feld abr-reihe'); fzr.append(mk('legend', '', 'Abrechnung'));
-    const feld = (label, typ, wert, onch, cls) => { const l = mk('label', 'abr-in' + (cls ? ' ' + cls : '')); l.append(mk('span', '', label)); const i = mk('input'); i.type = typ; i.value = wert || ''; if (typ === 'text') i.inputMode = 'decimal'; i.addEventListener('change', () => onch(i.value, i)); l.append(i); return l; };
+
+    const fzr = mk('fieldset', 'abr-feld abr-reihe'); fzr.append(mk('legend', '', 'Abrechnungszeitraum'));
     fzr.append(
-      feld('Von', 'date', st.start, (v) => { st.start = v; st.perioden[0].von = v; neuZeichnen(); }),
-      feld('Bis', 'date', st.ende, (v) => { st.ende = v; st.perioden[st.perioden.length - 1].bis = v; neuZeichnen(); }),
-      feld('Mieter / Wohnung', 'search', st.empfaenger, (v) => { st.empfaenger = v; merke(); }, 'abr-breit'),
-      feld('Vorauszahlungen gesamt (€)', 'text', st.voraus, (v) => { st.voraus = v; merke(); })
-    );
-    fzr.querySelectorAll('input[type=search]').forEach((i) => { i.inputMode = 'text'; });
+      feld('Von', 'date', st.start, (v) => { st.start = v; st.perioden[0].von = v; neu(); }),
+      feld('Bis', 'date', st.ende, (v) => { st.ende = v; st.perioden[st.perioden.length - 1].bis = v; neu(); }),
+      feld('Vorauszahlungen des Mieters (€ gesamt)', 'zahl', st.voraus, (v) => { st.voraus = v; merke(); }, 'abr-breit'));
     form.append(fzr);
-    // Tarifzeiträume
-    const ft = mk('fieldset', 'abr-feld'); ft.append(mk('legend', '', 'Tarifzeiträume'));
-    st.perioden.forEach((pr, i) => {
-      const zeile = mk('div', 'abr-reihe abr-periode');
-      zeile.append(mk('span', 'abr-nr', String(i + 1)),
-        feld('Von', 'date', pr.von, (v) => { pr.von = v; if (i === 0) st.start = v; else st.perioden[i - 1].bis = plusTage(v, -1); neuZeichnen(); }),
-        feld('Bis', 'date', pr.bis, (v) => { pr.bis = v; if (i === st.perioden.length - 1) st.ende = v; else st.perioden[i + 1].von = plusTage(v, 1); neuZeichnen(); }),
-        feld('Arbeitspreis (' + MEDIEN[m].preisEinheit + ')', 'text', pr.preis, (v) => { pr.preis = v; merke(); }),
-        feld('Grundgebühr (€/Monat)', 'text', pr.grund, (v) => { pr.grund = v; merke(); }));
-      if (st.perioden.length > 1) {
-        const x = mk('button', 'abr-x', '✕'); x.type = 'button'; x.title = 'Zeitraum entfernen'; x.setAttribute('aria-label', 'Tarifzeitraum ' + (i + 1) + ' entfernen');
-        x.addEventListener('click', () => {
-          if (i > 0) st.perioden[i - 1].bis = pr.bis; else st.perioden[1].von = pr.von;
-          st.perioden.splice(i, 1); neuZeichnen();
-        });
-        zeile.append(x);
-      }
-      ft.append(zeile);
-    });
-    const plus = mk('button', 'abr-plus', '+ Tarifzeitraum (Tarifwechsel)'); plus.type = 'button';
-    plus.addEventListener('click', () => {
-      const letzte = st.perioden[st.perioden.length - 1];
-      const a = tag0(letzte.von), b = tag0(letzte.bis);
-      const mitte = iso(new Date(a + Math.floor((b - a) / T / 2) * T));
-      const neu = {von: plusTage(mitte, 1), bis: letzte.bis, preis: letzte.preis, grund: letzte.grund};
-      letzte.bis = mitte;
-      st.perioden.push(neu); neuZeichnen();
-    });
-    ft.append(plus, mk('p', 'abr-tipp', 'Beim Tarifwechsel das Ende des ersten Zeitraums auf den letzten Tag des alten Tarifs setzen – der nächste beginnt automatisch am Folgetag.'));
-    form.append(ft);
-    const knoepfe = mk('div', 'abr-reihe');
-    const druck = mk('button', 'abr-druck', 'Drucken / als PDF speichern'); druck.type = 'button';
-    druck.addEventListener('click', () => { document.body.classList.add('druck-abrechnung'); setTimeout(() => window.print(), 50); });
-    const reset = mk('button', 'abr-reset', 'Zurücksetzen'); reset.type = 'button';
-    reset.addEventListener('click', () => { localStorage.removeItem(speicherKey(m)); st = vorschlag(m, zaehler, t.status === 'ok' ? t.data : []); neuZeichnen(); });
-    knoepfe.append(druck, reset);
-    form.append(knoepfe);
+
+    if (med.hkv) {
+      const fm = mk('fieldset', 'abr-feld'); fm.append(mk('legend', '', 'Abrechnungsart'));
+      const ml = mk('label', 'abr-in'); ml.append(mk('span', '', 'Verteilung'));
+      const ms = mk('select'); ms.append(new Option('Verbrauch × Preis (vertragliche Vereinbarung)', 'tarif'), new Option('Heizkostenverordnung (Verbrauch + Fläche)', 'hkv'));
+      ms.value = st.modus; ms.addEventListener('change', () => { st.modus = ms.value; neu(); }); ml.append(ms); fm.append(ml);
+      fm.append(mk('p', 'abr-tipp', 'Die Heizkostenverordnung gilt nicht für Häuser mit höchstens zwei Wohnungen, von denen der Vermieter eine selbst bewohnt (§ 2 HeizkostenV) – dann gilt die Vereinbarung im Mietvertrag.'));
+      form.append(fm);
+    }
+
+    if (med.hkv && st.modus === 'hkv') {
+      const fh = mk('fieldset', 'abr-feld abr-reihe'); fh.append(mk('legend', '', 'Kosten und Verteilung (HeizkostenV)'));
+      fh.append(
+        feld('Gesamtkosten ' + med.titel + ' im Zeitraum (€)', 'zahl', st.hkv.kosten, (v) => { st.hkv.kosten = v; merke(); }, 'abr-breit'),
+        feld('Verbrauchsanteil (50–70 %)', 'zahl', st.hkv.verbrauchsanteil, (v) => { st.hkv.verbrauchsanteil = v; merke(); }),
+        feld('Wohnfläche Mietwohnung (m²)', 'zahl', st.hkv.flaecheMieter, (v) => { st.hkv.flaecheMieter = v; merke(); }),
+        feld('Gesamtwohnfläche (m²)', 'zahl', st.hkv.flaecheGesamt, (v) => { st.hkv.flaecheGesamt = v; merke(); }),
+        feld('Gesamtverbrauch (leer = aus Zählern)', 'zahl', st.hkv.gesamtVerbrauch, (v) => { st.hkv.gesamtVerbrauch = v; merke(); }));
+      form.append(fh);
+    } else {
+      const ft = mk('fieldset', 'abr-feld'); ft.append(mk('legend', '', 'Tarifzeiträume (Preise für das ganze Gebäude, brutto)'));
+      st.perioden.forEach((pr, i) => {
+        const zeile = mk('div', 'abr-reihe abr-periode');
+        zeile.append(mk('span', 'abr-nr', String(i + 1)),
+          feld('Von', 'date', pr.von, (v) => { pr.von = v; if (i === 0) st.start = v; else st.perioden[i - 1].bis = plusTage(v, -1); neu(); }),
+          feld('Bis', 'date', pr.bis, (v) => { pr.bis = v; if (i === st.perioden.length - 1) st.ende = v; else st.perioden[i + 1].von = plusTage(v, 1); neu(); }),
+          feld('Arbeitspreis (' + med.preisEinheit + ')', 'zahl', pr.preis, (v) => { pr.preis = v; merke(); }),
+          feld('Grundpreis gesamt (€/Monat)', 'zahl', pr.grund, (v) => { pr.grund = v; merke(); }));
+        if (st.perioden.length > 1) {
+          const x = mk('button', 'abr-x', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Tarifzeitraum ' + (i + 1) + ' entfernen');
+          x.addEventListener('click', () => { if (i > 0) st.perioden[i - 1].bis = pr.bis; else st.perioden[1].von = pr.von; st.perioden.splice(i, 1); neu(); });
+          zeile.append(x);
+        }
+        ft.append(zeile);
+      });
+      const plus = mk('button', 'abr-plus', '+ Tarifzeitraum (Tarifwechsel)'); plus.type = 'button';
+      plus.addEventListener('click', () => {
+        const l = st.perioden[st.perioden.length - 1];
+        const a = tag0(l.von), b = tag0(l.bis);
+        const mitte = iso(new Date(a + Math.floor((b - a) / T / 2) * T));
+        st.perioden.push({von: plusTage(mitte, 1), bis: l.bis, preis: l.preis, grund: l.grund});
+        l.bis = mitte; neu();
+      });
+      ft.append(plus, mk('p', 'abr-tipp', 'Beim Tarifwechsel das Ende des ersten Zeitraums auf den letzten Tag des alten Tarifs setzen – der nächste beginnt automatisch am Folgetag.'));
+      ft.append(feld('Anteil Mieter an den Grundkosten (%)', 'zahl', st.anteilGrund, (v) => { st.anteilGrund = v; merke(); }));
+      form.append(ft);
+    }
+    const reset = mk('button', 'abr-reset', 'Eingaben zurücksetzen'); reset.type = 'button';
+    reset.addEventListener('click', () => { localStorage.removeItem(keyMedium(m)); st = vorschlag(m, zaehler); neu(); });
+    form.append(reset);
     box.append(form, mk('div', 'abr-ergebnis'));
-    const neuZeichnen = () => { speichern(m, st); formular(box, m); };
     ergebnisZeichnen(box, m, st, zaehler);
   };
-  window.addEventListener('afterprint', () => document.body.classList.remove('druck-abrechnung'));
 
   dash.draw('abrechnung', (box) => {
     const z = dash.data('reihen');
-    const sig = z.status + ':' + (z.data ? z.data.length : 0) + ':' + (z.status === 'ok' ? z.data.map((x) => x.letzteAblesung).join() : '');
-    if (box._sig === sig) return; // nur neu aufbauen, wenn neue Daten geladen wurden (Eingaben nicht verlieren)
+    const sig = z.status + ':' + (z.status === 'ok' ? z.data.map((x) => x.letzteAblesung).join() : '');
+    if (box._sig === sig) return; // nur bei neuen Daten neu aufbauen (Eingaben bleiben erhalten)
     box._sig = sig;
     formular(box, box.dataset.medium);
   });

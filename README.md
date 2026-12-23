@@ -11,7 +11,7 @@ Deine Daten verlassen das Gerät nicht: Die JSON-Datei wird nur lokal im Browser
 ## Abrechnung für die Mietwohnung
 Tab **Abrechnung** → Medium wählen (Strom, Wärme, Warmwasser, Kaltwasser) → Zähler, Zeitraum, Tarif(e) und Vorauszahlungen eintragen.
 Bei Tarifwechsel **+ Tarifzeitraum**. Zählerstände zum Stichtag werden aus den Ablesungen berechnet (Ablesung am Stichtag zählt direkt).
-**Drucken / als PDF speichern** druckt nur die Abrechnung. Eingaben bleiben auf dem Gerät gespeichert.
+Oben unter **Vermieter, Mieter & PDF-Export** Anschriften eintragen, Medien wählen und **PDF erstellen** – erzeugt ein Abrechnungsschreiben (Gesamtkosten, Verteilerschlüssel, Anteil, Vorauszahlungen, Zählerstände). Fehlende Stichtagsablesungen werden interpoliert bzw. hochgerechnet und gekennzeichnet. Eingaben bleiben nur auf dem Gerät.
 
 ## Einstellungen
 Stehen direkt in `index.html` (oben im Kommentar aufgelistet, per Suche finden):
@@ -23,6 +23,6 @@ Zählernamen müssen exakt wie in EWH+ geschrieben sein.
 Repository → Settings → Pages → Source: *Deploy from a branch* → Branch `main`, Ordner `/ (root)` → Save.
 Nach ca. 1 Minute erreichbar unter `https://<dein-name>.github.io/<repository>/`.
 
-Nach einer Änderung an den Dateien in `sw.js` die Zahl in `ewh-dashboard-v2` erhöhen, damit installierte Apps das Update sicher laden.
+Nach einer Änderung an den Dateien in `sw.js` die Zahl in `ewh-dashboard-v3` erhöhen, damit installierte Apps das Update sicher laden.
 
 Enthält d3 v7 (ISC-Lizenz, siehe `d3-LICENSE.txt`).
